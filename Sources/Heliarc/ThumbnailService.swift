@@ -226,9 +226,12 @@ final class ThumbnailService {
             try? FileManager.default.removeItem(at: tempURL)
             return
         }
-        _ = try? FileManager.default.replaceItemAt(targetURL, withItemAt: tempURL)
+        guard rename(tempURL.path, targetURL.path) == 0 else {
+            try? FileManager.default.removeItem(at: tempURL)
+            return
+        }
         if useHEIC {
-            // Remove any legacy .jpg duplicate for the same key.
+            // Remove any legacy .jpg duplicate only after the new .heic is atomically installed.
             try? FileManager.default.removeItem(at: cacheDirectory.appendingPathComponent("\(key).jpg"))
         }
     }
