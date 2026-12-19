@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        installMainMenu()
         NSApp.applicationIconImage = HeliarcAssets.appIcon
         updateService.start()
         controller.permissions = permissions
@@ -115,6 +116,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// A feedback send in flight keeps its window open so it can't be sent twice or lose its result.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         sender !== feedbackWindow || !feedbackSession.isSubmitting
+    }
+
+    /// Accessory apps have no default menu bar, so standard Edit shortcuts (Cmd-V, Cmd-C, etc.)
+    /// need an explicit main menu to route through the responder chain in setup/feedback windows.
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
+
+        // AppKit treats item 0 as the application menu; keep Quit in the menu bar only so
+        // Cmd-Q cannot accidentally stop the background utility or bypass in-flight feedback sends.
+        let appMenuItem = NSMenuItem()
+        appMenuItem.submenu = NSMenu()
+        mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
     }
 
     private func setMenuBarVisible(_ visible: Bool) {

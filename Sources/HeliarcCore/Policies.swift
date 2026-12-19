@@ -15,21 +15,25 @@ public struct HeliarcConfiguration: Codable, Equatable, Sendable {
     public var tabSwitch: ShortcutConfiguration?
     public var maxRecentTabs: Int
     public var showMenuBarIcon: Bool
+    public var animateSelection: Bool
 
     public init(
         tabSwitch: ShortcutConfiguration?,
         maxRecentTabs: Int = 6,
-        showMenuBarIcon: Bool = true
+        showMenuBarIcon: Bool = true,
+        animateSelection: Bool = true
     ) {
         self.tabSwitch = tabSwitch
         self.maxRecentTabs = min(10, max(2, maxRecentTabs))
         self.showMenuBarIcon = showMenuBarIcon
+        self.animateSelection = animateSelection
     }
 
     private enum CodingKeys: String, CodingKey {
         case tabSwitch
         case maxRecentTabs
         case showMenuBarIcon
+        case animateSelection
     }
 
     public init(from decoder: Decoder) throws {
@@ -37,6 +41,7 @@ public struct HeliarcConfiguration: Codable, Equatable, Sendable {
         tabSwitch = try container.decodeIfPresent(ShortcutConfiguration.self, forKey: .tabSwitch)
         maxRecentTabs = min(10, max(2, try container.decodeIfPresent(Int.self, forKey: .maxRecentTabs) ?? 6))
         showMenuBarIcon = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? true
+        animateSelection = try container.decodeIfPresent(Bool.self, forKey: .animateSelection) ?? true
     }
 }
 

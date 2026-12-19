@@ -31,7 +31,7 @@ final class HeliarcController {
     private var commitPending = false
     private var sourceCaptureInProgress = false
     private var thumbnailCaptureGeneration = 0
-    private var mru: [String] = []
+    private var recency = TabRecencyTracker()
     private var lastAccessibilityState: Bool?
     private let settings: HeliarcSettings
     var permissions: PermissionState?
@@ -88,6 +88,12 @@ final class HeliarcController {
                     self.logger.info("Helium Automation ready; tabs: \(snapshot.tabs.count, privacy: .public)")
                     self.permissions?.automationReady = true
                     self.permissions?.automationMessage = "Ready — \(snapshot.tabs.count) tabs found"
+                    self.recency.observeWindow(
+                        id: snapshot.windowID,
+                        tabIDs: snapshot.tabs.map(\.id),
+                        activeID: snapshot.activeTabID,
+                        openWindowIDs: snapshot.openWindowIDs
+                    )
                     self.refreshActiveTab()
                 case .failure(let error):
                     if case HeliumBridgeError.automationDenied = error { self.activityReadsAllowed = false }
@@ -166,11 +172,16 @@ final class HeliarcController {
             activityReadsAllowed = true
             permissions?.automationReady = true
             permissions?.automationMessage = "Ready — \(snapshot.tabs.count) tabs found"
-            if let active = snapshot.activeTabID { record(active) }
+            recency.observeWindow(
+                id: snapshot.windowID,
+                tabIDs: snapshot.tabs.map(\.id),
+                activeID: snapshot.activeTabID,
+                openWindowIDs: snapshot.openWindowIDs
+            )
             candidates = TabOrdering.candidates(
                 tabs: snapshot.tabs,
                 activeID: snapshot.activeTabID,
-                mostRecentIDs: mru,
+                mostRecentIDs: recency.mostRecentIDs,
                 limit: settings.maxRecentTabs
             )
             windowID = snapshot.windowID
@@ -179,7 +190,7 @@ final class HeliarcController {
             let count = candidates.count
             let normalized = ((pendingSteps % count) + count) % count
             pendingSteps = 0
-            state.show(tabs: candidates, selectedIndex: normalized)
+            state.show(tabs: candidates, selectedIndex: normalized, animateSelection: settings.animateSelection)
             panel.present(over: frontmostHeliumWindow()?.frame, tabCount: count)
             thumbnails.load(candidates) { [weak self] images in
                 guard let self, self.sessionActive else { return }
@@ -249,8 +260,7 @@ final class HeliarcController {
     }
 
     private func record(_ id: String) {
-        guard mru.first != id else { return }
-        mru = TabOrdering.recording(id, in: mru)
+        recency.recordActive(id)
     }
 
     private func refreshActiveTab() {
@@ -266,7 +276,7 @@ final class HeliarcController {
         activityReadPending = false
         let generation = activityGeneration
         let pid = app.processIdentifier
-        bridge.activeTabIdentity { [weak self] result in
+        bridge.windowActivity { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.activityReadInFlight = false
@@ -277,9 +287,14 @@ final class HeliarcController {
                 if self.activityGeneration == generation,
                    !self.sessionActive, !self.activationInProgress,
                    NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-                   case .success(let tab) = result {
-                    self.record(tab.id)
-                    self.scheduleActivityThumbnail(for: tab)
+                   case .success(let activity) = result {
+                    self.recency.observeWindow(
+                        id: activity.windowID,
+                        tabIDs: activity.tabIDs,
+                        activeID: activity.activeTab.id,
+                        openWindowIDs: activity.openWindowIDs
+                    )
+                    self.scheduleActivityThumbnail(for: activity.activeTab)
                 }
                 if self.activityReadPending {
                     self.activityReadPending = false
@@ -301,15 +316,15 @@ final class HeliarcController {
                   self.activityThumbnailGeneration == generation,
                   self.observedActiveTab == tab,
                   NSWorkspace.shared.frontmostApplication?.bundleIdentifier == HeliumBridge.bundleID else { return }
-            self.bridge.activeTabIdentity { [weak self] result in
+            self.bridge.windowActivity { [weak self] result in
                 DispatchQueue.main.async {
                     guard let self,
                           !self.sessionActive,
                           self.activityThumbnailGeneration == generation,
                           self.observedActiveTab == tab,
                           NSWorkspace.shared.frontmostApplication?.bundleIdentifier == HeliumBridge.bundleID,
-                          case .success(let currentTab) = result,
-                          currentTab == tab else { return }
+                          case .success(let activity) = result,
+                          activity.activeTab == tab else { return }
                     let browserTab = BrowserTab(id: tab.id, title: "", url: tab.url)
                     self.thumbnails.capture(browserTab, isCurrent: { [weak self] in
                         guard let self else { return false }

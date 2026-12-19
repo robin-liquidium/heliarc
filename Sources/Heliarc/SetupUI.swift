@@ -89,6 +89,8 @@ struct SetupView: View {
                     .frame(width: 70)
                 }
 
+                Toggle("Animate tab switching", isOn: $settings.animateSelection)
+
                 Toggle("Show Heliarc in menu bar", isOn: $settings.showMenuBarIcon)
 
                 if !settings.showMenuBarIcon {

@@ -5,6 +5,7 @@ import SwiftUI
 final class SwitcherState: ObservableObject {
     @Published var tabs: [BrowserTab] = []
     @Published var selectedIndex = 0
+    @Published var animateSelection = true
     @Published var thumbnails: [String: NSImage] = [:]
     @Published var favicons: [String: NSImage] = [:]
     @Published var accents: [String: Color] = [:]
@@ -12,9 +13,10 @@ final class SwitcherState: ObservableObject {
     private var pointerLocationOnShow = NSPoint.zero
     private var hoverEnabled = false
 
-    func show(tabs: [BrowserTab], selectedIndex: Int) {
+    func show(tabs: [BrowserTab], selectedIndex: Int, animateSelection: Bool = true) {
         pointerLocationOnShow = NSEvent.mouseLocation
         hoverEnabled = false
+        self.animateSelection = animateSelection
         self.tabs = tabs
         self.selectedIndex = selectedIndex
     }
@@ -28,9 +30,21 @@ final class SwitcherState: ObservableObject {
         select(index)
     }
 
+    var shouldAnimateSelection: Bool {
+        animateSelection && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
     func select(_ index: Int) {
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
-            selectedIndex = index
+        if shouldAnimateSelection {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                selectedIndex = index
+            }
+        } else {
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                selectedIndex = index
+            }
         }
     }
 
@@ -182,6 +196,7 @@ private struct TitlePill: View {
 private struct TabCard: View {
     let tab: BrowserTab
     let selected: Bool
+    let animateSelection: Bool
     let thumbnail: NSImage?
     let favicon: NSImage?
     let accent: Color?
@@ -230,10 +245,14 @@ private struct TabCard: View {
             if selected {
                 // Focus ring sits outside the card with a small gap, like the system focus ring.
                 let outset = Metrics.ringGap + Metrics.ringWidth
-                RoundedRectangle(cornerRadius: Metrics.cardRadius + outset, style: .continuous)
+                let ring = RoundedRectangle(cornerRadius: Metrics.cardRadius + outset, style: .continuous)
                     .strokeBorder(ringColor, lineWidth: Metrics.ringWidth)
                     .padding(-outset)
-                    .matchedGeometryEffect(id: "selection", in: selection)
+                if animateSelection {
+                    ring.matchedGeometryEffect(id: "selection", in: selection)
+                } else {
+                    ring
+                }
             }
         }
         .scaleEffect(selected ? 1.03 : 1)
@@ -267,6 +286,7 @@ private struct SwitcherView: View {
     @Namespace private var selection
 
     var body: some View {
+        let shouldAnimate = state.shouldAnimateSelection
         let content = GeometryReader { geometry in
             let count = CGFloat(max(1, state.tabs.count))
             let width = min(
@@ -278,6 +298,7 @@ private struct SwitcherView: View {
                     TabCard(
                         tab: tab,
                         selected: index == state.selectedIndex,
+                        animateSelection: shouldAnimate,
                         thumbnail: state.thumbnails[tab.id],
                         favicon: state.favicons[tab.id],
                         accent: state.accents[tab.id],
