@@ -71,10 +71,13 @@ public enum TabOrdering {
 public struct TabRecencyTracker: Equatable, Sendable {
     public private(set) var mostRecentIDs: [String] = []
     private var knownTabIDsByWindow: [String: Set<String>] = [:]
+    private var departedTabIDs: [String] = []
     private let limit: Int
+    private let departedLimit: Int
 
-    public init(limit: Int = 100) {
+    public init(limit: Int = 100, departedLimit: Int = 512) {
         self.limit = max(0, limit)
+        self.departedLimit = max(0, departedLimit)
     }
 
     public mutating func recordActive(_ id: String) {
@@ -91,15 +94,32 @@ public struct TabRecencyTracker: Equatable, Sendable {
         activeID: String?,
         openWindowIDs: Set<String>? = nil
     ) {
+        if let openWindowIDs, !knownTabIDsByWindow.isEmpty {
+            let survivingWindows = knownTabIDsByWindow.keys.filter { openWindowIDs.contains($0) || $0 == windowID }
+            if survivingWindows.isEmpty {
+                // Every previously known window is gone (e.g. Helium restarted), so drop stale departed IDs.
+                departedTabIDs = []
+            } else {
+                for (closedWindowID, closedTabs) in knownTabIDsByWindow
+                where !openWindowIDs.contains(closedWindowID) && closedWindowID != windowID {
+                    recordDeparted(closedTabs)
+                }
+            }
+            knownTabIDsByWindow = knownTabIDsByWindow.filter {
+                openWindowIDs.contains($0.key) || $0.key == windowID
+            }
+        }
+
         let normalizedActiveID = activeID.flatMap { $0.isEmpty ? nil : $0 }
         if !tabIDs.isEmpty {
             let currentSet = Set(tabIDs)
             if let previousSet = knownTabIDsByWindow[windowID] {
-                let previouslyKnownAcrossWindows = knownTabIDsByWindow.values.reduce(into: Set<String>()) {
+                var previouslyKnown = knownTabIDsByWindow.values.reduce(into: Set<String>()) {
                     $0.formUnion($1)
                 }
+                previouslyKnown.formUnion(departedTabIDs)
                 let newBackgroundIDs = tabIDs.filter {
-                    !$0.isEmpty && !previouslyKnownAcrossWindows.contains($0) && $0 != normalizedActiveID
+                    !$0.isEmpty && !previouslyKnown.contains($0) && $0 != normalizedActiveID
                 }
                 if !newBackgroundIDs.isEmpty {
                     let windowAnchor = mostRecentIDs.first { previousSet.contains($0) }
@@ -110,16 +130,22 @@ public struct TabRecencyTracker: Equatable, Sendable {
                         limit: limit
                     )
                 }
+                recordDeparted(previousSet.subtracting(currentSet))
             }
             knownTabIDsByWindow[windowID] = currentSet
-        }
-        if let openWindowIDs {
-            knownTabIDsByWindow = knownTabIDsByWindow.filter {
-                openWindowIDs.contains($0.key) || $0.key == windowID
-            }
+            departedTabIDs.removeAll { currentSet.contains($0) }
         }
         if let normalizedActiveID {
             recordActive(normalizedActiveID)
+        }
+    }
+
+    private mutating func recordDeparted(_ ids: Set<String>) {
+        guard departedLimit > 0, !ids.isEmpty else { return }
+        departedTabIDs.removeAll { ids.contains($0) }
+        departedTabIDs.append(contentsOf: ids.sorted())
+        if departedTabIDs.count > departedLimit {
+            departedTabIDs.removeFirst(departedTabIDs.count - departedLimit)
         }
     }
 }

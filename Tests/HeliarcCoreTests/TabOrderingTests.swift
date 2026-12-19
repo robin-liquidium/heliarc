@@ -177,9 +177,51 @@ final class TabOrderingTests: XCTestCase {
         tracker.recordActive("2")
         tracker.recordActive("1")
 
-        // Tab "11" moved from w2 to w1 in the background should not jump ahead of "2".
+        // Destination observed first: tab "11" moved from w2 to w1 should not jump ahead of "2".
         tracker.observeWindow(id: "w1", tabIDs: ["1", "11", "2"], activeID: "1", openWindowIDs: ["w1", "w2"])
         XCTAssertEqual(tracker.mostRecentIDs, ["1", "2", "10"])
+    }
+
+    func testTabMovedFromAnotherWindowWhenSourceObservedFirstIsNotPromoted() {
+        var tracker = TabRecencyTracker()
+        tracker.observeWindow(id: "w1", tabIDs: ["1", "2"], activeID: "1", openWindowIDs: ["w1", "w2"])
+        tracker.observeWindow(id: "w2", tabIDs: ["10", "11"], activeID: "10", openWindowIDs: ["w1", "w2"])
+        tracker.recordActive("2")
+        tracker.recordActive("1")
+
+        // Source observed first after tab "11" leaves w2.
+        tracker.observeWindow(id: "w2", tabIDs: ["10"], activeID: "10", openWindowIDs: ["w1", "w2"])
+        // Destination observed second with "1" active and "11" present in the background.
+        let w1Tabs = [
+            BrowserTab(id: "1", title: "One", url: "https://one.test"),
+            BrowserTab(id: "11", title: "Eleven", url: "https://eleven.test"),
+            BrowserTab(id: "2", title: "Two", url: "https://two.test"),
+        ]
+        tracker.observeWindow(id: "w1", tabIDs: w1Tabs.map(\.id), activeID: "1", openWindowIDs: ["w1", "w2"])
+        XCTAssertEqual(
+            TabOrdering.candidates(tabs: w1Tabs, activeID: "1", mostRecentIDs: tracker.mostRecentIDs),
+            [w1Tabs[0], w1Tabs[2], w1Tabs[1]]
+        )
+    }
+
+    func testTabMovedFromClosingWindowIsNotPromoted() {
+        var tracker = TabRecencyTracker()
+        tracker.observeWindow(id: "w1", tabIDs: ["1", "2"], activeID: "1", openWindowIDs: ["w1", "w2"])
+        tracker.observeWindow(id: "w2", tabIDs: ["11"], activeID: "11", openWindowIDs: ["w1", "w2"])
+        tracker.recordActive("2")
+        tracker.recordActive("1")
+
+        // Moving the last tab "11" out of w2 closes w2 before w1 is observed.
+        let w1Tabs = [
+            BrowserTab(id: "1", title: "One", url: "https://one.test"),
+            BrowserTab(id: "11", title: "Eleven", url: "https://eleven.test"),
+            BrowserTab(id: "2", title: "Two", url: "https://two.test"),
+        ]
+        tracker.observeWindow(id: "w1", tabIDs: w1Tabs.map(\.id), activeID: "1", openWindowIDs: ["w1"])
+        XCTAssertEqual(
+            TabOrdering.candidates(tabs: w1Tabs, activeID: "1", mostRecentIDs: tracker.mostRecentIDs),
+            [w1Tabs[0], w1Tabs[2], w1Tabs[1]]
+        )
     }
 
     func testOpenWindowIDsPrunesClosedWindowsAndEmptyTabIDsPreservesBaseline() {
