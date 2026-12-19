@@ -2,41 +2,60 @@ import AppKit
 import Carbon.HIToolbox
 import HeliarcCore
 import ServiceManagement
-import SwiftUI
 
-final class HeliarcSettings: ObservableObject {
+final class HeliarcSettings {
     private static let storageKey = "configuration"
     static let defaultShortcut = ShortcutConfiguration(
         keyCode: Int64(kVK_Tab),
         modifiers: CGEventFlags.maskControl.rawValue
     )
 
-    @Published var tabSwitch: ShortcutConfiguration? { didSet { save() } }
-    @Published var maxRecentTabs: Int { didSet { save() } }
-    @Published var showMenuBarIcon: Bool { didSet { save() } }
-    @Published var animateSelection: Bool { didSet { save() } }
-    @Published private(set) var launchAtLogin = false
-    @Published private(set) var launchAtLoginNeedsApproval = false
-    @Published private(set) var launchAtLoginError: String?
+    var tabSwitch: ShortcutConfiguration? { didSet { if tabSwitch != oldValue { saveAndNotify() } } }
+    var maxRecentTabs: Int { didSet { let clamped = min(10, max(2, maxRecentTabs)); if maxRecentTabs != clamped { maxRecentTabs = clamped; return }; if maxRecentTabs != oldValue { saveAndNotify() } } }
+    var showMenuBarIcon: Bool { didSet { if showMenuBarIcon != oldValue { saveAndNotify() } } }
+    var animateSelection: Bool { didSet { if animateSelection != oldValue { saveAndNotify() } } }
+    private(set) var launchAtLogin = false
+    private(set) var launchAtLoginNeedsApproval = false
+    private(set) var launchAtLoginError: String?
+
+    private var observers: [UUID: () -> Void] = [:]
+    private let defaults: UserDefaults
+    private var suppressNotifications = false
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let saved = defaults.data(forKey: Self.storageKey)
             .flatMap { try? JSONDecoder().decode(HeliarcConfiguration.self, from: $0) }
         let configuration = saved ?? HeliarcConfiguration(tabSwitch: Self.defaultShortcut)
+        suppressNotifications = true
         tabSwitch = configuration.tabSwitch
         maxRecentTabs = configuration.maxRecentTabs
         showMenuBarIcon = configuration.showMenuBarIcon
         animateSelection = configuration.animateSelection
+        suppressNotifications = false
         refreshLaunchAtLogin()
+    }
+
+    @discardableResult
+    func addObserver(_ handler: @escaping () -> Void) -> UUID {
+        let token = UUID()
+        observers[token] = handler
+        return token
+    }
+
+    func removeObserver(_ token: UUID) {
+        observers.removeValue(forKey: token)
     }
 
     func reset() {
         let configuration = HeliarcConfiguration(tabSwitch: Self.defaultShortcut)
+        suppressNotifications = true
         tabSwitch = configuration.tabSwitch
         maxRecentTabs = configuration.maxRecentTabs
         showMenuBarIcon = configuration.showMenuBarIcon
         animateSelection = configuration.animateSelection
+        suppressNotifications = false
+        saveAndNotify()
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -61,23 +80,31 @@ final class HeliarcSettings: ObservableObject {
         let status = SMAppService.mainApp.status
         launchAtLogin = status == .enabled || status == .requiresApproval
         launchAtLoginNeedsApproval = status == .requiresApproval
+        notify()
     }
 
     func openLoginItemsSettings() {
         SMAppService.openSystemSettingsLoginItems()
     }
 
-    private let defaults: UserDefaults
-
-    private func save() {
+    private func saveAndNotify() {
+        guard !suppressNotifications else { return }
         let configuration = HeliarcConfiguration(
             tabSwitch: tabSwitch,
             maxRecentTabs: maxRecentTabs,
             showMenuBarIcon: showMenuBarIcon,
             animateSelection: animateSelection
         )
-        guard let data = try? JSONEncoder().encode(configuration) else { return }
-        defaults.set(data, forKey: Self.storageKey)
+        if let data = try? JSONEncoder().encode(configuration) {
+            defaults.set(data, forKey: Self.storageKey)
+        }
+        notify()
+    }
+
+    private func notify() {
+        for handler in observers.values {
+            handler()
+        }
     }
 }
 
@@ -155,6 +182,7 @@ final class ShortcutRecorderNSView: NSView {
     }
 
     override var acceptsFirstResponder: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: 130, height: 30) }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow !== window {
@@ -253,24 +281,5 @@ final class ShortcutRecorderNSView: NSView {
         let string = NSAttributedString(string: text, attributes: attributes)
         let size = string.size()
         string.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
-    }
-}
-
-struct ShortcutRecorderView: NSViewRepresentable {
-    @Binding var shortcut: ShortcutConfiguration?
-
-    func makeNSView(context: Context) -> ShortcutRecorderNSView {
-        let view = ShortcutRecorderNSView()
-        configure(view)
-        return view
-    }
-
-    func updateNSView(_ view: ShortcutRecorderNSView, context: Context) {
-        configure(view)
-    }
-
-    private func configure(_ view: ShortcutRecorderNSView) {
-        view.shortcut = shortcut
-        view.onRecorded = { shortcut = $0 }
     }
 }

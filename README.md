@@ -19,7 +19,7 @@
 
 Heliarc makes `Ctrl-Tab` in [Helium](https://helium.computer/) work like Arc's recent-tab switcher. Hold the shortcut to see visual previews, keep pressing to move through recent tabs, add Shift to reverse, and release to switch.
 
-It is a native, dockless macOS app with Sparkle automatic updates. There is no Chrome extension, no native-messaging host, no account, and no analytics.
+It is a zero-dependency, dockless native macOS app with signed automatic updates. There is no Chrome extension, no native-messaging host, no account, and no analytics.
 
 ## Why Heliarc?
 
@@ -62,21 +62,23 @@ You can change or disable the shortcut, show 2–10 recent tabs, hide Heliarc fr
 
 ## Updates
 
-Heliarc uses Sparkle to check for signed updates automatically. Updates download and install in the background by default, then apply when Heliarc quits. You can also choose **Check for updates…** in Heliarc setup or the menu bar.
+Heliarc checks for Ed25519-signed updates automatically against its Sparkle-compatible appcast feed and verifies both the Ed25519 archive signature and Apple Developer ID code signing before installing. Updates download and stage in the background by default, then apply cleanly when Heliarc quits. You can also choose **Check for updates…** in Heliarc setup or the menu bar.
 
-Versions before 1.1.0 did not include Sparkle, so they need one manual install first. After that, future releases can update through the app. The update feed is `https://github.com/robin-liquidium/heliarc/releases/latest/download/appcast.xml` and every update archive and feed is Ed25519-signed.
+Versions before 1.1.0 did not include automatic updates, so they need one manual install first. After that, future releases update automatically through the app. The update feed is `https://github.com/robin-liquidium/heliarc/releases/latest/download/appcast.xml` and every update archive and feed is Ed25519-signed.
 
 ## Lightweight by design
 
-Heliarc captures one low-resolution image shortly after a tab becomes active or navigates to a new URL, whether you reached it through Heliarc or Helium. Opening the switcher also refreshes the current tab. It does not continuously record the screen, and it skips redundant captures during rapid switching.
+Heliarc is written in pure AppKit and CoreAnimation with direct Mach Apple Events (no AppleScript runtime, no SwiftUI/AttributeGraph, no embedded WebKit or Sparkle framework) and event-driven tab tracking that sleeps at zero idle wakeups when you aren't interacting with Helium.
 
-- Decoded thumbnails use a **4 MB** memory cache.
-- Compressed thumbnail storage is limited to **40 files / 8 MB**.
-- Favicons use a **768 KB** decoded cache and an **8 MB / 512-icon** persistent disk cache.
-- Only two favicon requests run at once, responses are capped at 128 KB, and images are downsampled to 48 px.
+Heliarc captures one low-resolution HEIC thumbnail shortly after a tab becomes active or navigates to a new URL, whether you reached it through Heliarc or Helium. Opening the switcher refreshes the current tab asynchronously without blocking quick Ctrl-Tab switches. It does not continuously record the screen, and it skips redundant captures during rapid switching.
+
+- Decoded thumbnails use a **3 MB** memory cache.
+- Compressed HEIC thumbnail storage is limited to **40 files / 6 MB**.
+- Favicons use a **512 KB** decoded cache and a **6 MB / 512-icon** persistent disk cache.
+- Only two favicon requests run at once, responses are capped at 128 KB, images are downsampled to 48 px, and idle network sessions are torn down immediately.
 - Stale or overlapping screenshot work is rejected instead of accumulating in the background.
 
-The installed app is roughly 8 MB. Sparkle is the only third-party runtime dependency.
+The installed universal app is roughly **2.8 MB** (~2.1 MB on Apple Silicon) with **zero third-party runtime dependencies**.
 
 ## Privacy
 
@@ -103,16 +105,17 @@ Install Heliarc and grant optional Screen Recording permission in its setup wind
 No. Heliarc is an independent open-source project. Helium, Arc, and their respective marks belong to their owners.
 
 <!-- release:start -->
-### Latest release: 1.2.2
+### Latest release: 1.3.0
 
-- Added an Animate tab switching setting to disable the focus-ring transition, and respected macOS Reduce Motion.
-- Placed newly opened background tabs next in the Ctrl-Tab switcher.
-- Fixed Cmd-V and standard Edit keyboard shortcuts in the Send feedback window.
+- Replaced AppleScript compilation with direct Mach Apple Events and event-driven, idle-zero activity tracking for dramatically lower CPU usage and faster switching.
+- Removed the 35 MB decoded app-icon overhead, SwiftUI/Combine, and embedded Sparkle/WebKit framework, cutting peak RAM by up to 6x–13x and shrinking the universal app bundle from 8.4 MB to 2.8 MB.
+- Rewrote the Liquid Glass switcher, setup, and feedback windows in pure AppKit and CoreAnimation, with non-blocking quick Ctrl-Tab switching, hardware-encoded HEIC thumbnails, and off-main-thread accent extraction.
+- Added a zero-dependency native updater compatible with Heliarc's Ed25519-signed Sparkle appcast feed and strict Apple Developer ID signature verification.
 <!-- release:end -->
 
 ## Build from source
 
-Heliarc is a Swift Package; Sparkle is its only third-party dependency.
+Heliarc is a zero-dependency Swift Package.
 
 ```sh
 git clone https://github.com/robin-liquidium/heliarc.git

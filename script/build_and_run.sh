@@ -26,24 +26,32 @@ case "${1:-run}" in
     ;;
 esac
 
-swift build --package-path "$ROOT_DIR" --configuration "$BUILD_MODE"
-BIN_DIR="$(swift build --package-path "$ROOT_DIR" --configuration "$BUILD_MODE" --show-bin-path)"
+EXTRA_FLAGS=()
+if [[ "$BUILD_MODE" == "release" ]]; then
+  EXTRA_FLAGS=(-Xswiftc -Osize)
+fi
+
+swift build --package-path "$ROOT_DIR" --configuration "$BUILD_MODE" "${EXTRA_FLAGS[@]}"
+BIN_DIR="$(swift build --package-path "$ROOT_DIR" --configuration "$BUILD_MODE" "${EXTRA_FLAGS[@]}" --show-bin-path)"
 
 /bin/rm -rf "$APP_DIR"
 /bin/mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 /bin/cp "$BIN_DIR/Heliarc" "$APP_DIR/Contents/MacOS/Heliarc"
+if [[ "$BUILD_MODE" == "release" ]]; then
+  /usr/bin/strip -x "$APP_DIR/Contents/MacOS/Heliarc"
+fi
 ICON_PARTIAL_PLIST="$APP_DIR/Contents/icon-partial.plist"
 DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer" /usr/bin/xcrun actool "$ROOT_DIR/Resources/HeliarcIcon.icon" \
   --compile "$APP_DIR/Contents/Resources" \
   --platform macosx \
   --minimum-deployment-target 14.0 \
   --app-icon HeliarcIcon \
+  --optimization space \
+  --compress-pngs \
   --output-partial-info-plist "$ICON_PARTIAL_PLIST" \
   --warnings \
   --notices >/dev/null
 /bin/rm "$ICON_PARTIAL_PLIST"
-/bin/cp "$ROOT_DIR/Resources/HeliarcIcon.png" "$APP_DIR/Contents/Resources/HeliarcIcon.png"
-/bin/cp "$ROOT_DIR/Resources/HeliarcLogo.png" "$APP_DIR/Contents/Resources/HeliarcLogo.png"
 /bin/cp "$ROOT_DIR/Resources/MenuBarIcon@2x.png" "$APP_DIR/Contents/Resources/MenuBarIcon@2x.png"
 /usr/bin/plutil -create xml1 "$APP_DIR/Contents/Info.plist"
 /usr/bin/plutil -insert CFBundleExecutable -string Heliarc "$APP_DIR/Contents/Info.plist"
@@ -58,7 +66,7 @@ DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer" /usr/bin/xcrun actool
 /usr/bin/plutil -insert LSMinimumSystemVersion -string 14.0 "$APP_DIR/Contents/Info.plist"
 /usr/bin/plutil -insert LSUIElement -bool true "$APP_DIR/Contents/Info.plist"
 /usr/bin/plutil -insert NSAppleEventsUsageDescription -string 'Heliarc tracks the active Helium tab for recent-tab ordering and activates tabs when you use Ctrl-Tab.' "$APP_DIR/Contents/Info.plist"
-python3 "$ROOT_DIR/script/sparkle.py" "$APP_DIR" "$IDENTITY"
+python3 "$ROOT_DIR/script/sparkle.py" "$APP_DIR"
 /usr/bin/codesign --force --options runtime --timestamp --sign "$IDENTITY" --entitlements "$ROOT_DIR/entitlements.plist" "$APP_DIR"
 
 if [[ "${1:-run}" == "--build" ]]; then
