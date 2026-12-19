@@ -171,6 +171,45 @@ public enum CachePruningPolicy {
     }
 }
 
+public enum PermissionOnboardingPolicy {
+    public static let accessibilitySettingsURL = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    )!
+    public static let screenRecordingSettingsURL = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+    )!
+    public static let automationSettingsURL = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
+    )!
+
+    /// Avoids stacking macOS's Automation consent prompt on top of the Accessibility prompt
+    /// during first launch by waiting until Accessibility is granted.
+    public static func shouldAutoCheckAutomation(accessibilityTrusted: Bool) -> Bool {
+        accessibilityTrusted
+    }
+
+    /// Polls while Accessibility is missing (to install the global shortcut tap automatically),
+    /// or while Setup is open and Screen Recording is not yet granted. Returns false once
+    /// satisfied so idle wakeups drop to zero.
+    public static func shouldPollPermissions(
+        setupVisible: Bool,
+        accessibility: Bool,
+        screenRecording: Bool
+    ) -> Bool {
+        if !accessibility { return true }
+        return setupVisible && !screenRecording
+    }
+
+    /// `CGRequestScreenCaptureAccess()` only shows a system dialog once per app.
+    /// Open System Settings directly when the user retries after dismissing or denying it.
+    public static func shouldOpenScreenRecordingSettings(
+        hasPermission: Bool,
+        previouslyRequested: Bool
+    ) -> Bool {
+        !hasPermission && previouslyRequested
+    }
+}
+
 public enum CacheKey {
     public static func thumbnail(tabID: String, url: String) -> String {
         digest("\(tabID)|\(url)", prefixBytes: 12)

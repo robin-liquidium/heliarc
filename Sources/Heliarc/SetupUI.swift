@@ -4,7 +4,12 @@ final class PermissionState {
     var accessibility = AXIsProcessTrusted() { didSet { if accessibility != oldValue { notify() } } }
     var automationMessage = "Checking Helium…" { didSet { if automationMessage != oldValue { notify() } } }
     var automationReady = false { didSet { if automationReady != oldValue { notify() } } }
+    var automationDenied = false { didSet { if automationDenied != oldValue { notify() } } }
+    var automationWaitingForAccessibility = !AXIsProcessTrusted() { didSet { if automationWaitingForAccessibility != oldValue { notify() } } }
     var screenRecording = CGPreflightScreenCaptureAccess() { didSet { if screenRecording != oldValue { notify() } } }
+    var screenRecordingPreviouslyRequested = UserDefaults.standard.bool(forKey: HeliarcController.screenRecordingRequestedKey) {
+        didSet { if screenRecordingPreviouslyRequested != oldValue { notify() } }
+    }
 
     private var observers: [UUID: () -> Void] = [:]
 
@@ -31,6 +36,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     private let onRequestAccessibility: () -> Void
     private let onRetryAutomation: () -> Void
     private let onRequestScreenRecording: () -> Void
+    private let onRefreshOnActivate: () -> Void
     private let onResetFaviconCache: () -> Void
     private let onSendFeedback: () -> Void
     private let onClose: () -> Void
@@ -38,6 +44,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     private var permToken: UUID?
     private var settingsToken: UUID?
     private var updateToken: UUID?
+    private var activationObserver: NSObjectProtocol?
 
     private let accessibilityRow = PermissionRowView(title: "Accessibility", buttonTitle: "Allow")
     private let screenRecordingRow = PermissionRowView(title: "Screen Recording", buttonTitle: "Allow")
@@ -67,6 +74,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         requestAccessibility: @escaping () -> Void,
         retryAutomation: @escaping () -> Void,
         requestScreenRecording: @escaping () -> Void,
+        refreshOnActivate: @escaping () -> Void,
         resetFaviconCache: @escaping () -> Void,
         sendFeedback: @escaping () -> Void,
         onClose: @escaping () -> Void
@@ -77,6 +85,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         self.onRequestAccessibility = requestAccessibility
         self.onRetryAutomation = retryAutomation
         self.onRequestScreenRecording = requestScreenRecording
+        self.onRefreshOnActivate = refreshOnActivate
         self.onResetFaviconCache = resetFaviconCache
         self.onSendFeedback = sendFeedback
         self.onClose = onClose
@@ -101,6 +110,13 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         permToken = permissions.addObserver { [weak self] in self?.refresh() }
         settingsToken = settings.addObserver { [weak self] in self?.refresh() }
         updateToken = updateService.addObserver { [weak self] in self?.refresh() }
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.onRefreshOnActivate()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -109,6 +125,11 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         if let permToken { permissions.removeObserver(permToken) }
         if let settingsToken { settings.removeObserver(settingsToken) }
         if let updateToken { updateService.removeObserver(updateToken) }
+        if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        onRefreshOnActivate()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -318,15 +339,28 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     private func refresh() {
         accessibilityRow.update(
             detail: permissions.accessibility ? "Ready" : "Required for the global Ctrl-Tab shortcut",
-            ready: permissions.accessibility
+            ready: permissions.accessibility,
+            buttonTitle: "Allow"
         )
         screenRecordingRow.update(
             detail: permissions.screenRecording ? "Ready — low-resolution thumbnail snapshots enabled" : "Optional — enables cached tab thumbnails",
-            ready: permissions.screenRecording
+            ready: permissions.screenRecording,
+            buttonTitle: permissions.screenRecordingPreviouslyRequested ? "Open Settings" : "Allow"
         )
+        let automationButtonTitle: String
+        let waitingForAccessibility = permissions.automationWaitingForAccessibility && !permissions.accessibility
+        if permissions.automationDenied {
+            automationButtonTitle = "Open Settings"
+        } else if waitingForAccessibility {
+            automationButtonTitle = "Check"
+        } else {
+            automationButtonTitle = "Retry"
+        }
         automationRow.update(
             detail: permissions.automationMessage,
-            ready: permissions.automationReady
+            ready: permissions.automationReady,
+            buttonTitle: automationButtonTitle,
+            buttonEnabled: !waitingForAccessibility
         )
 
         shortcutRecorder.shortcut = settings.tabSwitch
@@ -473,8 +507,12 @@ private final class PermissionRowView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(detail: String, ready: Bool) {
+    func update(detail: String, ready: Bool, buttonTitle: String? = nil, buttonEnabled: Bool = true) {
         detailLabel.stringValue = detail
+        if let buttonTitle {
+            actionButton.title = buttonTitle
+        }
+        actionButton.isEnabled = buttonEnabled
         let symbol = ready ? "checkmark.circle.fill" : "exclamationmark.circle.fill"
         iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         iconView.contentTintColor = ready ? .systemGreen : .systemOrange

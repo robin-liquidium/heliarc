@@ -1,8 +1,10 @@
 {
-  "version": "1.3.1",
-  "build": 1301,
+  "version": "1.3.2",
+  "build": 1302,
   "date": "2026-12-19",
   "changes": [
-    "Added a polished drag-to-Applications DMG installer layout with a custom arrow background, clean icon spacing, and hidden .app extension."
+    "Sequenced first-launch Accessibility and Helium Automation prompts so macOS no longer stacks two permission dialogs on top of each other.",
+    "Updated Setup to open the exact System Settings privacy pane when retrying Accessibility, Screen Recording, or denied Automation permissions, and to refresh all permission and Login Items states automatically when returning from System Settings or launching Helium.",
+    "Kept Screen Recording status updating live while Setup is open without adding any idle background wakeups once Setup closes."
   ]
 }

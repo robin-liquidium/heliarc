@@ -30,6 +30,7 @@ final class HeliumActivityObserver {
 
     private let workspace: NSWorkspace
     private let onChange: () -> Void
+    private let onHeliumLaunch: () -> Void
     private var workspaceObservers: [NSObjectProtocol] = []
     private var accessibilityObserver: AXObserver?
     private var accessibilityApplication: AXUIElement?
@@ -40,9 +41,14 @@ final class HeliumActivityObserver {
     private var debounceWorkItem: DispatchWorkItem?
     private var started = false
 
-    init(workspace: NSWorkspace = .shared, onChange: @escaping () -> Void) {
+    init(
+        workspace: NSWorkspace = .shared,
+        onChange: @escaping () -> Void,
+        onHeliumLaunch: @escaping () -> Void = {}
+    ) {
         self.workspace = workspace
         self.onChange = onChange
+        self.onHeliumLaunch = onHeliumLaunch
     }
 
     deinit {
@@ -101,7 +107,9 @@ final class HeliumActivityObserver {
 
         reattachAccessibilityObserverIfNeeded(preferredApplication: application)
         updateFallbackTimer()
-        if name == NSWorkspace.didActivateApplicationNotification {
+        if name == NSWorkspace.didLaunchApplicationNotification {
+            onHeliumLaunch()
+        } else if name == NSWorkspace.didActivateApplicationNotification {
             reattachFocusedWindowTitleObserver()
             onChange()
         }
