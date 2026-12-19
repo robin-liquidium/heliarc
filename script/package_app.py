@@ -7,7 +7,7 @@ import plistlib
 import shutil
 import subprocess
 from pathlib import Path
-from sparkle import embed_and_sign, plist_settings
+from sparkle import plist_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "dist" / "release"
@@ -34,7 +34,11 @@ def run(*args: object, capture: bool = False) -> str:
 def package() -> Path:
     metadata = json.loads((ROOT / "release.json").read_text())
     identity = os.environ.get("SIGNING_IDENTITY", "-")
-    build = ["swift", "build", "-c", "release", "--arch", "arm64", "--arch", "x86_64"]
+    build = [
+        "swift", "build", "-c", "release",
+        "--arch", "arm64", "--arch", "x86_64",
+        "-Xswiftc", "-Osize",
+    ]
     run(*build)
     binary_dir = Path(run(*build, "--show-bin-path", capture=True).strip())
 
@@ -44,6 +48,7 @@ def package() -> Path:
     executable = APP / "Contents" / "MacOS" / "Heliarc"
     executable.parent.mkdir(parents=True)
     shutil.copy2(binary_dir / "Heliarc", executable)
+    run("strip", "-x", executable)
     if set(run("lipo", "-archs", executable, capture=True).split()) != {"arm64", "x86_64"}:
         raise RuntimeError("Expected a universal arm64 and x86_64 executable")
 
@@ -58,14 +63,16 @@ def package() -> Path:
         icon_info,
         "--app-icon",
         "HeliarcIcon",
+        "--optimization",
+        "space",
+        "--compress-pngs",
         "--minimum-deployment-target",
         "14.0",
         "--platform",
         "macosx",
     )
     icon_info.unlink(missing_ok=True)
-    for name in ["HeliarcIcon.png", "HeliarcLogo.png", "MenuBarIcon@2x.png"]:
-        shutil.copy2(ROOT / "Resources" / name, resources / name)
+    shutil.copy2(ROOT / "Resources" / "MenuBarIcon@2x.png", resources / "MenuBarIcon@2x.png")
     shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
 
     info = {
@@ -87,7 +94,6 @@ def package() -> Path:
         info.update(plist_settings())
         plistlib.dump(info, output)
 
-    embed_and_sign(APP, identity)
     options = ["--timestamp", "--options", "runtime"] if identity != "-" else ["--timestamp=none"]
     run("codesign", "--force", *options, "--sign", identity, "--entitlements", ROOT / "entitlements.plist", APP)
     run("codesign", "--verify", "--deep", "--strict", APP)

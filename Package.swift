@@ -7,9 +7,6 @@ let package = Package(
     products: [
         .executable(name: "Heliarc", targets: ["Heliarc"]),
     ],
-    dependencies: [
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.0"),
-    ],
     targets: [
         .target(
             name: "HeliarcCore",
@@ -17,15 +14,9 @@ let package = Package(
         ),
         .executableTarget(
             name: "Heliarc",
-            dependencies: [
-                "HeliarcCore",
-                .product(name: "Sparkle", package: "Sparkle"),
-            ],
+            dependencies: ["HeliarcCore"],
             linkerSettings: [
-                .unsafeFlags([
-                    "-Xlinker", "-rpath",
-                    "-Xlinker", "@executable_path/../Frameworks",
-                ]),
+                .unsafeFlags(["-Xlinker", "-dead_strip"]),
             ]
         ),
         .testTarget(

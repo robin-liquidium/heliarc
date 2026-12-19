@@ -48,7 +48,14 @@ struct FeedbackService {
         request.setValue("Heliarc", forHTTPHeaderField: "User-Agent")
         request.httpBody = try JSONEncoder().encode(submission)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieAcceptPolicy = .never
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: request)
         guard let status = (response as? HTTPURLResponse)?.statusCode else { throw FeedbackError.invalidResponse }
         if (200..<300).contains(status), let issue = try? JSONDecoder().decode(FeedbackIssue.self, from: data) {
             return issue

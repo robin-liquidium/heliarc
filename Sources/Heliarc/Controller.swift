@@ -14,22 +14,24 @@ final class HeliarcController {
     private var activityReadPending = false
     private var activityGeneration = 0
     private var observedActiveTab: HeliumTabIdentity?
+    private var activityTabObservedAt: Date?
+    private var lastActivityThumbnailAt: Date?
     private var activityThumbnailGeneration = 0
     private var activationInProgress = false
     private var activityReadsAllowed = true
     private let thumbnails = ThumbnailService()
     private let favicons = FaviconService()
-    private let state = SwitcherState()
-    private lazy var panel = SwitcherPanel(state: state)
+    private var panel: SwitcherPanel?
     private var eventTap: CFMachPort?
     private var candidates: [BrowserTab] = []
+    private var tabIndices: [String: Int] = [:]
+    private var selectedIndex = 0
     private var windowID = ""
     private var pendingSteps = 0
     private var loading = false
     private var sessionActive = false
     private var snapshotGeneration = 0
     private var commitPending = false
-    private var sourceCaptureInProgress = false
     private var thumbnailCaptureGeneration = 0
     private var recency = TabRecencyTracker()
     private var lastAccessibilityState: Bool?
@@ -135,10 +137,19 @@ final class HeliarcController {
         return false
     }
 
+    private func obtainPanel() -> SwitcherPanel {
+        if let panel { return panel }
+        let created = SwitcherPanel { [weak self] hoveredIndex in
+            self?.select(hoveredIndex)
+        }
+        panel = created
+        return created
+    }
+
     private func cycle(backward: Bool) {
         let step = backward ? -1 : 1
         if sessionActive, !loading, !candidates.isEmpty {
-            let next = (state.selectedIndex + step + candidates.count) % candidates.count
+            let next = (selectedIndex + step + candidates.count) % candidates.count
             select(next)
             return
         }
@@ -184,50 +195,73 @@ final class HeliarcController {
                 mostRecentIDs: recency.mostRecentIDs,
                 limit: settings.maxRecentTabs
             )
+            tabIndices = snapshot.tabIndices
             windowID = snapshot.windowID
             logger.info("Switcher opened: \(snapshot.tabs.count, privacy: .public) tabs in window, \(self.candidates.count, privacy: .public) shown")
             guard !candidates.isEmpty else { cancel(); return }
             let count = candidates.count
             let normalized = ((pendingSteps % count) + count) % count
             pendingSteps = 0
-            state.show(tabs: candidates, selectedIndex: normalized, animateSelection: settings.animateSelection)
-            panel.present(over: frontmostHeliumWindow()?.frame, tabCount: count)
-            thumbnails.load(candidates) { [weak self] images in
-                guard let self, self.sessionActive else { return }
-                self.state.setThumbnails(images)
+            selectedIndex = normalized
+
+            // Quick tap-and-release fast path: switch immediately without flashing the HUD
+            // or blocking on a screenshot capture.
+            if commitPending {
+                commit()
+                return
             }
-            favicons.load(candidates) { [weak self] tabID, image in
-                guard let self, self.sessionActive,
+
+            let hotThumbnails = thumbnails.cachedInMemory(for: candidates)
+            let hotFavicons = favicons.cachedInMemory(for: candidates)
+            let switcherPanel = obtainPanel()
+            switcherPanel.present(
+                tabs: candidates,
+                selectedIndex: normalized,
+                animateSelection: settings.animateSelection,
+                thumbnails: hotThumbnails,
+                favicons: hotFavicons,
+                over: frontmostHeliumWindow()?.frame
+            )
+
+            let loadGeneration = snapshotGeneration
+            thumbnails.loadMissing(candidates, excluding: Set(hotThumbnails.keys)) { [weak self] images in
+                guard let self, self.sessionActive, self.snapshotGeneration == loadGeneration else { return }
+                self.panel?.setThumbnails(images)
+            }
+            favicons.loadMissing(candidates, excluding: Set(hotFavicons.keys)) { [weak self] tabID, entry in
+                guard let self, self.sessionActive, self.snapshotGeneration == loadGeneration,
                       self.candidates.contains(where: { $0.id == tabID }) else { return }
-                self.state.setFavicon(image, for: tabID)
+                self.panel?.setFavicon(entry, for: tabID)
             }
             if let activeID = snapshot.activeTabID,
                let activeTab = snapshot.tabs.first(where: { $0.id == activeID }) {
                 captureSourceThumbnail(activeTab)
             }
-            if commitPending, !sourceCaptureInProgress { commit() }
         }
     }
 
     private func select(_ index: Int) {
         guard candidates.indices.contains(index) else { return }
-        state.select(index)
+        selectedIndex = index
+        panel?.select(index)
     }
 
     private func commit() {
         guard sessionActive else { return }
-        if loading || sourceCaptureInProgress {
+        if loading {
             commitPending = true
             return
         }
         commitPending = false
-        guard candidates.indices.contains(state.selectedIndex) else { cancel(); return }
-        let tab = candidates[state.selectedIndex]
+        guard candidates.indices.contains(selectedIndex) else { cancel(); return }
+        let tab = candidates[selectedIndex]
         let targetWindow = windowID
+        let hintIndex = tabIndices[tab.id]
+        thumbnailCaptureGeneration &+= 1
         hideSession()
         activityGeneration &+= 1
         activationInProgress = true
-        bridge.activate(windowID: targetWindow, tabID: tab.id) { [weak self] result in
+        bridge.activate(windowID: targetWindow, tabID: tab.id, hintIndex: hintIndex) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.activationInProgress = false
@@ -252,11 +286,11 @@ final class HeliarcController {
         snapshotGeneration &+= 1
         loading = false
         commitPending = false
-        sourceCaptureInProgress = false
         pendingSteps = 0
         candidates = []
-        panel.orderOut(nil)
-        state.hide()
+        tabIndices = [:]
+        selectedIndex = 0
+        panel?.hideAndClear()
     }
 
     private func record(_ id: String) {
@@ -305,8 +339,41 @@ final class HeliarcController {
     }
 
     private func scheduleActivityThumbnail(for tab: HeliumTabIdentity) {
-        guard observedActiveTab != tab else { return }
+        let now = Date()
+        let isSameTab = observedActiveTab == tab
+        if isSameTab {
+            // Periodically refresh thumbnails for scrolled or dynamically updated active pages
+            // while the user is actively interacting (driven by existing observer ticks, zero extra timers).
+            let reference = lastActivityThumbnailAt ?? activityTabObservedAt
+            guard thumbnails.hasPermission,
+                  let reference,
+                  now.timeIntervalSince(reference) >= 15 else { return }
+            lastActivityThumbnailAt = now
+            let generation = activityThumbnailGeneration
+            bridge.windowActivity { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self,
+                          !self.sessionActive,
+                          self.activityThumbnailGeneration == generation,
+                          self.observedActiveTab == tab,
+                          NSWorkspace.shared.frontmostApplication?.bundleIdentifier == HeliumBridge.bundleID,
+                          case .success(let activity) = result,
+                          activity.activeTab == tab else { return }
+                    let browserTab = BrowserTab(id: tab.id, title: "", url: tab.url)
+                    self.thumbnails.capture(browserTab, isCurrent: { [weak self] in
+                        guard let self else { return false }
+                        return !self.sessionActive
+                            && self.activityThumbnailGeneration == generation
+                            && self.observedActiveTab == tab
+                            && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == HeliumBridge.bundleID
+                    }) { _ in }
+                }
+            }
+            return
+        }
         observedActiveTab = tab
+        activityTabObservedAt = now
+        lastActivityThumbnailAt = nil
         activityThumbnailGeneration &+= 1
         guard thumbnails.hasPermission else { return }
         let generation = activityThumbnailGeneration
@@ -332,7 +399,11 @@ final class HeliarcController {
                             && self.activityThumbnailGeneration == generation
                             && self.observedActiveTab == tab
                             && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == HeliumBridge.bundleID
-                    }) { _ in }
+                    }) { [weak self] image in
+                        if image != nil {
+                            self?.lastActivityThumbnailAt = Date()
+                        }
+                    }
                 }
             }
         }
@@ -340,17 +411,14 @@ final class HeliarcController {
 
     private func captureSourceThumbnail(_ tab: BrowserTab) {
         let generation = thumbnailCaptureGeneration
-        sourceCaptureInProgress = true
         thumbnails.capture(tab, isCurrent: { [weak self] in
             guard let self else { return false }
             return self.sessionActive && self.thumbnailCaptureGeneration == generation
-        }) { [weak self] image in
+        }) { [weak self] entry in
             guard let self, self.thumbnailCaptureGeneration == generation else { return }
-            self.sourceCaptureInProgress = false
-            if let image, self.sessionActive {
-                self.state.setThumbnail(image, for: tab.id)
+            if let entry, self.sessionActive {
+                self.panel?.setThumbnail(entry, for: tab.id)
             }
-            if self.commitPending { self.commit() }
         }
     }
 

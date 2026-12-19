@@ -1,23 +1,19 @@
 import AppKit
 import ApplicationServices
-import Combine
 import HeliarcCore
 import OSLog
-import Sparkle
-import SwiftUI
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let logger = Logger(subsystem: "build.robin.heliarc", category: "launch")
     private let permissions = PermissionState()
     private let settings = HeliarcSettings()
     private let updateService = UpdateService()
     private lazy var controller = HeliarcController(settings: settings)
-    private var setupWindow: NSWindow?
-    private var feedbackWindow: NSWindow?
-    private var feedbackSession = FeedbackSession()
+    private var setupWindowController: SetupWindowController?
+    private var feedbackWindowController: FeedbackWindowController?
     private var statusItem: NSStatusItem?
     private var permissionTimer: Timer?
-    private var menuBarVisibility: AnyCancellable?
+    private var settingsToken: UUID?
     private var launchedAtLogin = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -36,25 +32,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         installMainMenu()
-        NSApp.applicationIconImage = HeliarcAssets.appIcon
         updateService.start()
         controller.permissions = permissions
-        menuBarVisibility = settings.$showMenuBarIcon
-            .removeDuplicates()
-            .sink { [weak self] visible in self?.setMenuBarVisible(visible) }
+        setMenuBarVisible(settings.showMenuBarIcon)
+        settingsToken = settings.addObserver { [weak self] in
+            guard let self else { return }
+            self.setMenuBarVisible(self.settings.showMenuBarIcon)
+        }
         if shouldShowSetupOnLaunch {
             showSetup()
         }
         controller.requestAccessibility()
         controller.start()
         if !controller.pollPermissions() {
-            permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
+            let timer = Timer(timeInterval: 2, repeats: true) { [weak self] timer in
                 if self?.controller.pollPermissions() == true {
                     timer.invalidate()
                     self?.permissionTimer = nil
                 }
             }
+            timer.tolerance = 0.5
+            RunLoop.main.add(timer, forMode: .common)
+            permissionTimer = timer
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        updateService.installStagedUpdateOnQuit()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -71,8 +75,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func showSetup() {
         settings.refreshLaunchAtLogin()
-        if setupWindow == nil {
-            let view = SetupView(
+        if setupWindowController == nil {
+            setupWindowController = SetupWindowController(
                 permissions: permissions,
                 settings: settings,
                 updateService: updateService,
@@ -80,42 +84,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 retryAutomation: { [weak self] in self?.controller.checkAutomation() },
                 requestScreenRecording: { [weak self] in self?.controller.requestScreenRecording() },
                 resetFaviconCache: { [weak self] in self?.controller.resetFaviconCache() },
-                sendFeedback: { [weak self] in self?.showFeedback() }
+                sendFeedback: { [weak self] in self?.showFeedback() },
+                onClose: { [weak self] in self?.setupWindowController = nil }
             )
-            let window = NSWindow(contentViewController: NSHostingController(rootView: view))
-            window.title = "Heliarc setup"
-            window.styleMask = [.titled, .closable]
-            window.isReleasedWhenClosed = false
-            window.center()
-            setupWindow = window
         }
-        setupWindow?.makeKeyAndOrderFront(nil)
+        setupWindowController?.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
     @objc private func showFeedback() {
-        // Closing the window discards a draft, so a later open starts a fresh form.
-        if feedbackWindow?.isVisible != true {
-            feedbackSession = FeedbackSession()
-            let view = FeedbackView(session: feedbackSession, permissions: permissions, settings: settings) { [weak self] in
-                self?.feedbackWindow?.close()
-                self?.feedbackWindow = nil
-            }
-            let window = NSWindow(contentViewController: NSHostingController(rootView: view))
-            window.title = "Heliarc feedback"
-            window.styleMask = [.titled, .closable]
-            window.isReleasedWhenClosed = false
-            window.delegate = self
-            window.center()
-            feedbackWindow = window
+        if feedbackWindowController?.window?.isVisible != true {
+            feedbackWindowController = FeedbackWindowController(
+                permissions: permissions,
+                settings: settings,
+                onClose: { [weak self] in self?.feedbackWindowController = nil }
+            )
         }
-        feedbackWindow?.makeKeyAndOrderFront(nil)
+        feedbackWindowController?.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    /// A feedback send in flight keeps its window open so it can't be sent twice or lose its result.
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        sender !== feedbackWindow || !feedbackSession.isSubmitting
+    @objc private func checkForUpdates() {
+        updateService.checkForUpdates()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(checkForUpdates) {
+            return updateService.canCheckForUpdates
+        }
+        return true
     }
 
     /// Accessory apps have no default menu bar, so standard Edit shortcuts (Cmd-V, Cmd-C, etc.)
@@ -163,18 +160,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ?? NSImage(systemSymbolName: "rectangle.3.group", accessibilityDescription: "Heliarc")
         let menu = NSMenu()
         menu.addItem(withTitle: "Heliarc setup…", action: #selector(showSetup), keyEquivalent: "")
-        let updateItem = menu.addItem(
-            withTitle: "Check for updates…",
-            action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
-            keyEquivalent: ""
-        )
-        updateItem.target = updateService.updaterController
+        menu.addItem(withTitle: "Check for updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         menu.addItem(withTitle: "Send feedback…", action: #selector(showFeedback), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Heliarc", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = menu
         statusItem = item
     }
+}
+
+if UpdateService.runApplierIfRequested(arguments: CommandLine.arguments) {
+    exit(0)
 }
 
 let application = NSApplication.shared
