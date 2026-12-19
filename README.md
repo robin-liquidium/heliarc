@@ -105,12 +105,9 @@ Install Heliarc and grant optional Screen Recording permission in its setup wind
 No. Heliarc is an independent open-source project. Helium, Arc, and their respective marks belong to their owners.
 
 <!-- release:start -->
-### Latest release: 1.3.0
+### Latest release: 1.3.1
 
-- Replaced AppleScript compilation with direct Mach Apple Events and event-driven, idle-zero activity tracking for dramatically lower CPU usage and faster switching.
-- Removed the 35 MB decoded app-icon overhead, SwiftUI/Combine, and embedded Sparkle/WebKit framework, cutting peak RAM by up to 6x–13x and shrinking the universal app bundle from 8.4 MB to 2.8 MB.
-- Rewrote the Liquid Glass switcher, setup, and feedback windows in pure AppKit and CoreAnimation, with non-blocking quick Ctrl-Tab switching, hardware-encoded HEIC thumbnails, and off-main-thread accent extraction.
-- Added a zero-dependency native updater compatible with Heliarc's Ed25519-signed Sparkle appcast feed and strict Apple Developer ID signature verification.
+- Added a polished drag-to-Applications DMG installer layout with a custom arrow background, clean icon spacing, and hidden .app extension.
 <!-- release:end -->
 
 ## Build from source
