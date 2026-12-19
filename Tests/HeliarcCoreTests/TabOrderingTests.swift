@@ -57,17 +57,21 @@ final class TabOrderingTests: XCTestCase {
         XCTAssertTrue(restored.animateSelection)
     }
 
-    func testInsertingAfterFrontPlacesNewTabsBehindActiveWithoutDuplicates() {
+    func testInsertingAfterAnchorPlacesNewTabsBehindAnchorWithoutDuplicates() {
         XCTAssertEqual(
-            TabOrdering.insertingAfterFront(["4"], in: ["1", "2", "3"]),
+            TabOrdering.inserting(["4"], after: "1", in: ["1", "2", "3"]),
             ["1", "4", "2", "3"]
         )
         XCTAssertEqual(
-            TabOrdering.insertingAfterFront(["5", "4", "1", "4"], in: ["1", "2", "3"]),
+            TabOrdering.inserting(["5", "4", "1", "4"], after: "1", in: ["1", "2", "3"]),
             ["1", "5", "4", "2", "3"]
         )
         XCTAssertEqual(
-            TabOrdering.insertingAfterFront(["4"], in: []),
+            TabOrdering.inserting(["3"], after: "1", in: ["10", "1", "2"]),
+            ["10", "1", "3", "2"]
+        )
+        XCTAssertEqual(
+            TabOrdering.inserting(["4"], after: nil, in: []),
             ["4"]
         )
     }
@@ -146,6 +150,52 @@ final class TabOrderingTests: XCTestCase {
             TabOrdering.candidates(tabs: w1Tabs, activeID: "1", mostRecentIDs: tracker.mostRecentIDs),
             [w1Tabs[0], w1Tabs[1], w1Tabs[2]]
         )
+    }
+
+    func testReturningToWindowWithBackgroundTabAndFocusChangeKeepsWindowPreviousTabNext() {
+        var tracker = TabRecencyTracker()
+        tracker.observeWindow(id: "w1", tabIDs: ["1", "2"], activeID: "1", openWindowIDs: ["w1", "w2"])
+        tracker.observeWindow(id: "w2", tabIDs: ["10", "11"], activeID: "10", openWindowIDs: ["w1", "w2"])
+
+        let w1Tabs = [
+            BrowserTab(id: "1", title: "One", url: "https://one.test"),
+            BrowserTab(id: "3", title: "Three", url: "https://three.test"),
+            BrowserTab(id: "4", title: "Four", url: "https://four.test"),
+            BrowserTab(id: "2", title: "Two", url: "https://two.test"),
+        ]
+        tracker.observeWindow(id: "w1", tabIDs: w1Tabs.map(\.id), activeID: "4", openWindowIDs: ["w1", "w2"])
+        XCTAssertEqual(
+            TabOrdering.candidates(tabs: w1Tabs, activeID: "4", mostRecentIDs: tracker.mostRecentIDs),
+            [w1Tabs[2], w1Tabs[0], w1Tabs[1], w1Tabs[3]]
+        )
+    }
+
+    func testTabMovedFromAnotherWindowIsNotTreatedAsNewlyOpenedBackgroundTab() {
+        var tracker = TabRecencyTracker()
+        tracker.observeWindow(id: "w1", tabIDs: ["1", "2"], activeID: "1", openWindowIDs: ["w1", "w2"])
+        tracker.observeWindow(id: "w2", tabIDs: ["10", "11"], activeID: "10", openWindowIDs: ["w1", "w2"])
+        tracker.recordActive("2")
+        tracker.recordActive("1")
+
+        // Tab "11" moved from w2 to w1 in the background should not jump ahead of "2".
+        tracker.observeWindow(id: "w1", tabIDs: ["1", "11", "2"], activeID: "1", openWindowIDs: ["w1", "w2"])
+        XCTAssertEqual(tracker.mostRecentIDs, ["1", "2", "10"])
+    }
+
+    func testOpenWindowIDsPrunesClosedWindowsAndEmptyTabIDsPreservesBaseline() {
+        var tracker = TabRecencyTracker()
+        tracker.observeWindow(id: "w1", tabIDs: ["1", "2"], activeID: "1", openWindowIDs: ["w1", "w2"])
+        tracker.observeWindow(id: "w2", tabIDs: ["10", "11"], activeID: "10", openWindowIDs: ["w1", "w2"])
+
+        // Empty tab list does not wipe known tabs for w1.
+        tracker.observeWindow(id: "w1", tabIDs: [], activeID: "1", openWindowIDs: ["w1"])
+        // w2 was pruned by openWindowIDs, so observing w2 again re-seeds it without promoting tabs.
+        tracker.observeWindow(id: "w2", tabIDs: ["10", "11", "12"], activeID: "10", openWindowIDs: ["w1", "w2"])
+        XCTAssertEqual(tracker.mostRecentIDs, ["10", "1"])
+
+        // w1 still kept its baseline {"1", "2"}, so a new background tab "3" is still detected.
+        tracker.observeWindow(id: "w1", tabIDs: ["1", "3", "2"], activeID: "1", openWindowIDs: ["w1", "w2"])
+        XCTAssertEqual(tracker.mostRecentIDs, ["1", "10", "3"])
     }
 
     func testCaptureLimiterDropsConcurrentAndRecentCaptures() {

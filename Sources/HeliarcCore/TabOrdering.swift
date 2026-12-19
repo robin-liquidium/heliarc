@@ -41,25 +41,30 @@ public enum TabOrdering {
         return Array(([id] + ids.filter { $0 != id }).prefix(limit))
     }
 
-    public static func insertingAfterFront(
+    public static func inserting(
         _ newIDs: [String],
+        after anchorID: String?,
         in ids: [String],
         limit: Int = 100
     ) -> [String] {
         guard limit > 0 else { return [] }
         var seen = Set<String>()
         var uniqueNew: [String] = []
-        for id in newIDs where seen.insert(id).inserted {
+        for id in newIDs where !id.isEmpty && seen.insert(id).inserted {
             uniqueNew.append(id)
         }
         guard !uniqueNew.isEmpty else { return Array(ids.prefix(limit)) }
-        guard let front = ids.first else {
-            return Array(uniqueNew.prefix(limit))
+        let targetAnchor = anchorID ?? ids.first
+        guard let targetAnchor, let anchorIndex = ids.firstIndex(of: targetAnchor) else {
+            let newSet = Set(uniqueNew)
+            let rest = ids.filter { !newSet.contains($0) }
+            return Array((uniqueNew + rest).prefix(limit))
         }
-        let inserted = uniqueNew.filter { $0 != front }
+        let inserted = uniqueNew.filter { $0 != targetAnchor }
         let insertedSet = Set(inserted)
-        let rest = ids.dropFirst().filter { $0 != front && !insertedSet.contains($0) }
-        return Array(([front] + inserted + rest).prefix(limit))
+        let prefix = ids[...anchorIndex].filter { !insertedSet.contains($0) }
+        let suffix = ids[(anchorIndex + 1)...].filter { !insertedSet.contains($0) }
+        return Array((prefix + inserted + suffix).prefix(limit))
     }
 }
 
@@ -78,8 +83,8 @@ public struct TabRecencyTracker: Equatable, Sendable {
     }
 
     /// Observes a window's tabs and active tab. Tabs that newly appear in the background
-    /// are inserted immediately behind the previously active tab so Ctrl-Tab selects them
-    /// next, while preserving the previous tab if focus also moved to a different tab.
+    /// are inserted immediately behind this window's previously active tab so Ctrl-Tab
+    /// selects them next, while preserving that previous tab if focus also moved elsewhere.
     public mutating func observeWindow(
         id windowID: String,
         tabIDs: [String],
@@ -90,12 +95,17 @@ public struct TabRecencyTracker: Equatable, Sendable {
         if !tabIDs.isEmpty {
             let currentSet = Set(tabIDs)
             if let previousSet = knownTabIDsByWindow[windowID] {
+                let previouslyKnownAcrossWindows = knownTabIDsByWindow.values.reduce(into: Set<String>()) {
+                    $0.formUnion($1)
+                }
                 let newBackgroundIDs = tabIDs.filter {
-                    !$0.isEmpty && !previousSet.contains($0) && $0 != normalizedActiveID
+                    !$0.isEmpty && !previouslyKnownAcrossWindows.contains($0) && $0 != normalizedActiveID
                 }
                 if !newBackgroundIDs.isEmpty {
-                    mostRecentIDs = TabOrdering.insertingAfterFront(
+                    let windowAnchor = mostRecentIDs.first { previousSet.contains($0) }
+                    mostRecentIDs = TabOrdering.inserting(
                         Array(newBackgroundIDs.reversed()),
+                        after: windowAnchor,
                         in: mostRecentIDs,
                         limit: limit
                     )

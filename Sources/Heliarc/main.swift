@@ -123,10 +123,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func installMainMenu() {
         let mainMenu = NSMenu()
 
+        // AppKit treats item 0 as the application menu; keep Quit in the menu bar only so
+        // Cmd-Q cannot accidentally stop the background utility or bypass in-flight feedback sends.
         let appMenuItem = NSMenuItem()
-        let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Quit Heliarc", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        appMenuItem.submenu = appMenu
+        appMenuItem.submenu = NSMenu()
         mainMenu.addItem(appMenuItem)
 
         let editMenuItem = NSMenuItem()

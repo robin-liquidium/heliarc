@@ -30,9 +30,12 @@ final class SwitcherState: ObservableObject {
         select(index)
     }
 
+    var shouldAnimateSelection: Bool {
+        animateSelection && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
     func select(_ index: Int) {
-        let shouldAnimate = animateSelection && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if shouldAnimate {
+        if shouldAnimateSelection {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
                 selectedIndex = index
             }
@@ -280,11 +283,10 @@ private struct FaviconView: View {
 
 private struct SwitcherView: View {
     @ObservedObject var state: SwitcherState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var selection
 
     var body: some View {
-        let shouldAnimate = state.animateSelection && !reduceMotion
+        let shouldAnimate = state.shouldAnimateSelection
         let content = GeometryReader { geometry in
             let count = CGFloat(max(1, state.tabs.count))
             let width = min(

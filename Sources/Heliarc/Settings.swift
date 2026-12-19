@@ -148,12 +148,20 @@ final class ShortcutRecorderNSView: NSView {
     var onRecorded: ((ShortcutConfiguration) -> Void)?
     private var recording = false
     private var keyMonitor: Any?
+    private var windowObservers: [NSObjectProtocol] = []
 
     deinit {
         stopRecording()
     }
 
     override var acceptsFirstResponder: Bool { true }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window {
+            stopRecording()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
 
     override func mouseDown(with event: NSEvent) {
         startRecording()
@@ -176,10 +184,25 @@ final class ShortcutRecorderNSView: NSView {
     private func startRecording() {
         recording = true
         needsDisplay = true
-        guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.recording else { return event }
-            return self.record(event) ? nil : event
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, self.recording, let window = self.window, event.window === window else {
+                    return event
+                }
+                return self.record(event) ? nil : event
+            }
+        }
+        if windowObservers.isEmpty, let window {
+            let center = NotificationCenter.default
+            let names: [Notification.Name] = [
+                NSWindow.didResignKeyNotification,
+                NSWindow.willCloseNotification,
+            ]
+            windowObservers = names.map { name in
+                center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    self?.stopRecording()
+                }
+            }
         }
     }
 
@@ -189,6 +212,10 @@ final class ShortcutRecorderNSView: NSView {
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
+        }
+        if !windowObservers.isEmpty {
+            windowObservers.forEach(NotificationCenter.default.removeObserver)
+            windowObservers = []
         }
     }
 
