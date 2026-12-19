@@ -223,12 +223,13 @@ final class HeliarcController {
                 over: frontmostHeliumWindow()?.frame
             )
 
+            let loadGeneration = snapshotGeneration
             thumbnails.loadMissing(candidates, excluding: Set(hotThumbnails.keys)) { [weak self] images in
-                guard let self, self.sessionActive else { return }
+                guard let self, self.sessionActive, self.snapshotGeneration == loadGeneration else { return }
                 self.panel?.setThumbnails(images)
             }
             favicons.loadMissing(candidates, excluding: Set(hotFavicons.keys)) { [weak self] tabID, entry in
-                guard let self, self.sessionActive,
+                guard let self, self.sessionActive, self.snapshotGeneration == loadGeneration,
                       self.candidates.contains(where: { $0.id == tabID }) else { return }
                 self.panel?.setFavicon(entry, for: tabID)
             }
@@ -349,14 +350,25 @@ final class HeliarcController {
                   now.timeIntervalSince(reference) >= 15 else { return }
             lastActivityThumbnailAt = now
             let generation = activityThumbnailGeneration
-            let browserTab = BrowserTab(id: tab.id, title: "", url: tab.url)
-            thumbnails.capture(browserTab, isCurrent: { [weak self] in
-                guard let self else { return false }
-                return !self.sessionActive
-                    && self.activityThumbnailGeneration == generation
-                    && self.observedActiveTab == tab
-                    && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == HeliumBridge.bundleID
-            }) { _ in }
+            bridge.windowActivity { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self,
+                          !self.sessionActive,
+                          self.activityThumbnailGeneration == generation,
+                          self.observedActiveTab == tab,
+                          NSWorkspace.shared.frontmostApplication?.bundleIdentifier == HeliumBridge.bundleID,
+                          case .success(let activity) = result,
+                          activity.activeTab == tab else { return }
+                    let browserTab = BrowserTab(id: tab.id, title: "", url: tab.url)
+                    self.thumbnails.capture(browserTab, isCurrent: { [weak self] in
+                        guard let self else { return false }
+                        return !self.sessionActive
+                            && self.activityThumbnailGeneration == generation
+                            && self.observedActiveTab == tab
+                            && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == HeliumBridge.bundleID
+                    }) { _ in }
+                }
+            }
             return
         }
         observedActiveTab = tab

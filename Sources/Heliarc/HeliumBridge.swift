@@ -98,6 +98,26 @@ final class HeliumBridge {
                 let winSpec = Self.windowSpecifier(id: lookup.frontmostID)
                 let allTabs = Self.allTabsSpecifier(in: winSpec)
 
+                // Read active tab ID and URL atomically from a single active-tab record so a
+                // concurrent tab switch or reorder cannot pair one tab's ID with another's URL.
+                let activeTabSpec = Self.propertySpecifier(Self.propActiveTab, of: winSpec)
+                let activeTabPropsSpec = Self.propertySpecifier(Self.propAll, of: activeTabSpec)
+                let activeTab: HeliumTabIdentity
+                switch self.sendGet(activeTabPropsSpec, to: lookup.target) {
+                case .success(let record):
+                    guard let id = Self.stringValue(of: record.paramDescriptor(forKeyword: AEKeyword(Self.propID))),
+                          !id.isEmpty else {
+                        completion(.failure(HeliumBridgeError.noWindow))
+                        return
+                    }
+                    let url = Self.stringValue(of: record.paramDescriptor(forKeyword: AEKeyword(Self.propURL))) ?? ""
+                    activeTab = HeliumTabIdentity(id: id, url: url)
+                case .failure(let error):
+                    completion(.failure(error))
+                    return
+                }
+
+                // All-tab IDs are fetched strictly for membership / background-tab detection.
                 let tabIDsResult = self.sendGet(
                     Self.propertySpecifier(Self.propID, of: allTabs),
                     to: lookup.target
@@ -114,41 +134,12 @@ final class HeliumBridge {
                     return
                 }
 
-                let activeID: String
-                let activeTabURLSpec: NSAppleEventDescriptor
-                if lookup.activeTabIndex >= 1, lookup.activeTabIndex <= tabIDs.count {
-                    activeID = tabIDs[lookup.activeTabIndex - 1]
-                    let tabSpec = Self.tabSpecifier(index: lookup.activeTabIndex, in: winSpec)
-                    activeTabURLSpec = Self.propertySpecifier(Self.propURL, of: tabSpec)
-                } else {
-                    let activeTabSpec = Self.propertySpecifier(Self.propActiveTab, of: winSpec)
-                    switch self.sendGet(Self.propertySpecifier(Self.propID, of: activeTabSpec), to: lookup.target) {
-                    case .success(let desc):
-                        guard let id = Self.stringValue(of: desc), !id.isEmpty else {
-                            completion(.failure(HeliumBridgeError.noWindow))
-                            return
-                        }
-                        activeID = id
-                    case .failure(let error):
-                        completion(.failure(error))
-                        return
-                    }
-                    activeTabURLSpec = Self.propertySpecifier(Self.propURL, of: activeTabSpec)
-                }
-
-                let urlResult = self.sendGet(activeTabURLSpec, to: lookup.target)
-                switch urlResult {
-                case .success(let desc):
-                    let url = Self.stringValue(of: desc) ?? ""
-                    completion(.success(HeliumWindowActivity(
-                        windowID: lookup.frontmostID,
-                        activeTab: HeliumTabIdentity(id: activeID, url: url),
-                        tabIDs: tabIDs,
-                        openWindowIDs: lookup.openIDs
-                    )))
-                case .failure(let error):
-                    completion(.failure(error))
-                }
+                completion(.success(HeliumWindowActivity(
+                    windowID: lookup.frontmostID,
+                    activeTab: activeTab,
+                    tabIDs: tabIDs,
+                    openWindowIDs: lookup.openIDs
+                )))
             }
         }
     }
@@ -176,19 +167,28 @@ final class HeliumBridge {
                     tabs.reserveCapacity(records.count)
                     var indices: [String: Int] = [:]
                     indices.reserveCapacity(records.count)
+                    var slotActiveID: String?
                     for (offset, record) in records.enumerated() {
                         guard let id = Self.stringValue(of: record.paramDescriptor(forKeyword: AEKeyword(Self.propID))),
                               !id.isEmpty else { continue }
                         let title = Self.stringValue(of: record.paramDescriptor(forKeyword: AEKeyword(Self.propTitle))) ?? ""
                         let url = Self.stringValue(of: record.paramDescriptor(forKeyword: AEKeyword(Self.propURL))) ?? ""
                         tabs.append(BrowserTab(id: id, title: title, url: url))
-                        indices[id] = offset + 1
+                        let slot = offset + 1
+                        indices[id] = slot
+                        if slot == lookup.activeTabIndex {
+                            slotActiveID = id
+                        }
                     }
+                    // Verify active tab identity directly so concurrent switches or skipped slots cannot misidentify it.
+                    let activeTabSpec = Self.propertySpecifier(Self.propActiveTab, of: winSpec)
                     let activeID: String?
-                    if lookup.activeTabIndex >= 1, lookup.activeTabIndex <= tabs.count {
-                        activeID = tabs[lookup.activeTabIndex - 1].id
+                    if case .success(let desc) = self.sendGet(Self.propertySpecifier(Self.propID, of: activeTabSpec), to: lookup.target),
+                       let liveActiveID = Self.stringValue(of: desc),
+                       indices[liveActiveID] != nil {
+                        activeID = liveActiveID
                     } else {
-                        activeID = nil
+                        activeID = slotActiveID
                     }
                     completion(.success(HeliumSnapshot(
                         windowID: lookup.frontmostID,

@@ -110,10 +110,7 @@ private final class TitlePillView: NSView {
     func setFavicon(_ cgImage: CGImage?) {
         if let cgImage {
             iconView.contentTintColor = nil
-            iconView.image = NSImage(
-                cgImage: cgImage,
-                size: NSSize(width: Metrics.pillIconSize, height: Metrics.pillIconSize)
-            )
+            iconView.image = NSImage(cgImage: cgImage, size: .zero)
         } else {
             iconView.contentTintColor = .secondaryLabelColor
             iconView.image = globeSymbolImage
@@ -279,10 +276,7 @@ private final class TabCardView: NSView {
         titlePill.setFavicon(entry?.cgImage)
         if let cgImage = entry?.cgImage {
             fallbackIconView.contentTintColor = nil
-            fallbackIconView.image = NSImage(
-                cgImage: cgImage,
-                size: NSSize(width: Metrics.fallbackIconSize, height: Metrics.fallbackIconSize)
-            )
+            fallbackIconView.image = NSImage(cgImage: cgImage, size: .zero)
         } else {
             fallbackIconView.contentTintColor = .secondaryLabelColor
             fallbackIconView.image = globeSymbolImage

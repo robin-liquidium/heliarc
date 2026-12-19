@@ -485,11 +485,35 @@ final class UpdateService {
             if swapResult == 0 {
                 try? fm.removeItem(atPath: stageDirPath)
             } else {
-                // Cross-volume or filesystem fallback using Apple's safe replacement API.
+                // Cross-volume fallback: stage a copy on the destination volume first so
+                // renamex_np(RENAME_SWAP) / replaceItemAt operates on the same filesystem.
                 let dstURL = URL(fileURLWithPath: dstPath)
                 let srcURL = URL(fileURLWithPath: srcPath)
-                if (try? fm.replaceItemAt(dstURL, withItemAt: srcURL)) != nil {
-                    try? fm.removeItem(atPath: stageDirPath)
+                if let tempDir = try? fm.url(
+                    for: .itemReplacementDirectory,
+                    in: .userDomainMask,
+                    appropriateFor: dstURL,
+                    create: true
+                ) {
+                    defer { try? fm.removeItem(at: tempDir) }
+                    let sameVolCopy = tempDir.appendingPathComponent(dstURL.lastPathComponent)
+                    let ditto = Process()
+                    ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+                    ditto.arguments = [srcURL.path, sameVolCopy.path]
+                    ditto.standardOutput = FileHandle.nullDevice
+                    ditto.standardError = FileHandle.nullDevice
+                    try? ditto.run()
+                    ditto.waitUntilExit()
+                    if ditto.terminationStatus == 0 {
+                        let sameVolSwap = sameVolCopy.path.withCString { s in
+                            dstURL.path.withCString { d in
+                                renamex_np(s, d, UInt32(RENAME_SWAP))
+                            }
+                        }
+                        if sameVolSwap == 0 || (try? fm.replaceItemAt(dstURL, withItemAt: sameVolCopy)) != nil {
+                            try? fm.removeItem(atPath: stageDirPath)
+                        }
+                    }
                 }
             }
         }
@@ -618,21 +642,81 @@ final class UpdateService {
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 60
-        let session = URLSession(configuration: config)
-        defer { session.finishTasksAndInvalidate() }
 
         var request = URLRequest(url: url)
         request.setValue("Heliarc", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await session.data(for: request)
+
+        return try await BoundedURLFetcher.fetch(request: request, configuration: config, maxBytes: maxBytes)
+    }
+}
+
+private final class BoundedURLFetcher: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let maxBytes: Int64
+    private var buffer = Data()
+    private var failure: Error?
+    private var continuation: CheckedContinuation<Data, Error>?
+
+    private init(maxBytes: Int64) {
+        self.maxBytes = maxBytes
+    }
+
+    static func fetch(
+        request: URLRequest,
+        configuration: URLSessionConfiguration,
+        maxBytes: Int64
+    ) async throws -> Data {
+        let fetcher = BoundedURLFetcher(maxBytes: maxBytes)
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        let session = URLSession(configuration: configuration, delegate: fetcher, delegateQueue: queue)
+        defer { session.finishTasksAndInvalidate() }
+        return try await withCheckedThrowingContinuation { continuation in
+            fetcher.continuation = continuation
+            session.dataTask(with: request).resume()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
         guard let http = response as? HTTPURLResponse,
               (200...299).contains(http.statusCode),
               http.url?.scheme?.lowercased() == "https" else {
-            throw UpdateError.network("Server returned an unexpected status.")
+            failure = UpdateError.network("Server returned an unexpected status.")
+            completionHandler(.cancel)
+            return
         }
-        guard Int64(data.count) <= maxBytes else {
-            throw UpdateError.network("Downloaded payload exceeded size limit.")
+        if response.expectedContentLength > maxBytes {
+            failure = UpdateError.network("Downloaded payload exceeded size limit.")
+            completionHandler(.cancel)
+            return
         }
-        return data
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if Int64(buffer.count) + Int64(data.count) > maxBytes {
+            failure = UpdateError.network("Downloaded payload exceeded size limit.")
+            buffer.removeAll(keepingCapacity: false)
+            dataTask.cancel()
+            return
+        }
+        buffer.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let continuation else { return }
+        self.continuation = nil
+        if let failure {
+            continuation.resume(throwing: failure)
+        } else if let error {
+            continuation.resume(throwing: error)
+        } else {
+            continuation.resume(returning: buffer)
+        }
     }
 }
 
