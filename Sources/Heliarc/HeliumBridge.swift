@@ -31,10 +31,10 @@ enum HeliumBridgeError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notRunning: return "Helium is not running"
-        case .noWindow: return "Helium has no open window"
+        case .notRunning: return "Open Helium to verify Automation access"
+        case .noWindow: return "Open a Helium window to verify Automation access"
         case .malformedReply: return "Helium returned an unexpected reply"
-        case .automationDenied: return "Allow Helium Automation access in System Settings, then retry."
+        case .automationDenied: return "Enable Helium under System Settings → Privacy & Security → Automation → Heliarc."
         case .appleEvent(let status): return "Helium Automation access failed (\(status))"
         }
     }

@@ -105,9 +105,11 @@ Install Heliarc and grant optional Screen Recording permission in its setup wind
 No. Heliarc is an independent open-source project. Helium, Arc, and their respective marks belong to their owners.
 
 <!-- release:start -->
-### Latest release: 1.3.1
+### Latest release: 1.3.2
 
-- Added a polished drag-to-Applications DMG installer layout with a custom arrow background, clean icon spacing, and hidden .app extension.
+- Sequenced first-launch Accessibility and Helium Automation prompts so macOS no longer stacks two permission dialogs on top of each other.
+- Updated Setup to open the exact System Settings privacy pane when retrying Accessibility, Screen Recording, or denied Automation permissions, and to refresh all permission and Login Items states automatically when returning from System Settings or launching Helium.
+- Kept Screen Recording status updating live while Setup is open without adding any idle background wakeups once Setup closes.
 <!-- release:end -->
 
 ## Build from source

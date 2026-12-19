@@ -5,11 +5,14 @@ import HeliarcCore
 import OSLog
 
 final class HeliarcController {
+    static let screenRecordingRequestedKey = "didRequestScreenRecording"
+
     private let logger = Logger(subsystem: "build.robin.heliarc", category: "runtime")
     private let bridge = HeliumBridge()
-    private lazy var activityObserver = HeliumActivityObserver { [weak self] in
-        self?.refreshActiveTab()
-    }
+    private lazy var activityObserver = HeliumActivityObserver(
+        onChange: { [weak self] in self?.refreshActiveTab() },
+        onHeliumLaunch: { [weak self] in self?.handleHeliumLaunch() }
+    )
     private var activityReadInFlight = false
     private var activityReadPending = false
     private var activityGeneration = 0
@@ -19,6 +22,7 @@ final class HeliarcController {
     private var activityThumbnailGeneration = 0
     private var activationInProgress = false
     private var activityReadsAllowed = true
+    private var automationCheckInFlight = false
     private let thumbnails = ThumbnailService()
     private let favicons = FaviconService()
     private var panel: SwitcherPanel?
@@ -35,6 +39,7 @@ final class HeliarcController {
     private var thumbnailCaptureGeneration = 0
     private var recency = TabRecencyTracker()
     private var lastAccessibilityState: Bool?
+    private var lastScreenRecordingState: Bool?
     private let settings: HeliarcSettings
     var permissions: PermissionState?
 
@@ -45,34 +50,92 @@ final class HeliarcController {
     func start() {
         logger.info("Heliarc started")
         installEventTapIfAllowed()
-        checkAutomation()
+        if PermissionOnboardingPolicy.shouldAutoCheckAutomation(accessibilityTrusted: AXIsProcessTrusted()) {
+            checkAutomation()
+        } else {
+            permissions?.automationWaitingForAccessibility = true
+            permissions?.automationReady = false
+            permissions?.automationDenied = false
+            permissions?.automationMessage = "Checked automatically once Accessibility is allowed"
+        }
         activityObserver.start()
     }
 
-    func requestAccessibility() {
+    func requestAccessibility(openSettings: Bool = false) {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
+        let trusted = AXIsProcessTrustedWithOptions(options)
+        if openSettings, !trusted {
+            NSWorkspace.shared.open(PermissionOnboardingPolicy.accessibilitySettingsURL)
+        }
     }
 
     @discardableResult
     func pollPermissions() -> Bool {
         let trusted = AXIsProcessTrusted()
+        let screenRecording = thumbnails.hasPermission
+        let accessibilityJustGranted = lastAccessibilityState == false && trusted
+        let screenRecordingJustGranted = lastScreenRecordingState == false && screenRecording
+
         permissions?.accessibility = trusted
-        permissions?.screenRecording = thumbnails.hasPermission
+        permissions?.screenRecording = screenRecording
         if lastAccessibilityState != trusted {
             logger.info("Accessibility trusted: \(trusted, privacy: .public)")
             lastAccessibilityState = trusted
         }
+        lastScreenRecordingState = screenRecording
+
         installEventTapIfAllowed()
         activityObserver.refresh()
+
+        if accessibilityJustGranted {
+            permissions?.automationWaitingForAccessibility = false
+            checkAutomation()
+        }
+        if screenRecordingJustGranted {
+            observedActiveTab = nil
+            refreshActiveTab()
+        }
         return trusted
     }
 
     func requestScreenRecording() {
-        permissions?.screenRecording = thumbnails.requestPermission()
-        if thumbnails.hasPermission {
+        let previouslyRequested = UserDefaults.standard.bool(forKey: Self.screenRecordingRequestedKey)
+        if PermissionOnboardingPolicy.shouldOpenScreenRecordingSettings(
+            hasPermission: thumbnails.hasPermission,
+            previouslyRequested: previouslyRequested
+        ) {
+            NSWorkspace.shared.open(PermissionOnboardingPolicy.screenRecordingSettingsURL)
+            return
+        }
+
+        UserDefaults.standard.set(true, forKey: Self.screenRecordingRequestedKey)
+        permissions?.screenRecordingPreviouslyRequested = true
+
+        let granted = thumbnails.requestPermission()
+        permissions?.screenRecording = granted
+        lastScreenRecordingState = granted
+
+        if granted {
             observedActiveTab = nil
             refreshActiveTab()
+        }
+    }
+
+    func handleAutomationAction() {
+        guard PermissionOnboardingPolicy.shouldAutoCheckAutomation(accessibilityTrusted: AXIsProcessTrusted()) else {
+            return
+        }
+        if permissions?.automationDenied == true {
+            NSWorkspace.shared.open(PermissionOnboardingPolicy.automationSettingsURL)
+        } else {
+            checkAutomation()
+        }
+    }
+
+    func refreshOnSetupActivate() {
+        let trusted = pollPermissions()
+        if trusted, !automationCheckInFlight {
+            checkAutomation()
         }
     }
 
@@ -81,15 +144,20 @@ final class HeliarcController {
     }
 
     func checkAutomation() {
+        guard !automationCheckInFlight else { return }
+        automationCheckInFlight = true
+        permissions?.automationWaitingForAccessibility = false
         bridge.snapshot { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.automationCheckInFlight = false
                 switch result {
                 case .success(let snapshot):
                     self.activityReadsAllowed = true
                     self.logger.info("Helium Automation ready; tabs: \(snapshot.tabs.count, privacy: .public)")
+                    self.permissions?.automationDenied = false
                     self.permissions?.automationReady = true
-                    self.permissions?.automationMessage = "Ready — \(snapshot.tabs.count) tabs found"
+                    self.permissions?.automationMessage = Self.automationReadyMessage(tabCount: snapshot.tabs.count)
                     self.recency.observeWindow(
                         id: snapshot.windowID,
                         tabIDs: snapshot.tabs.map(\.id),
@@ -98,13 +166,33 @@ final class HeliarcController {
                     )
                     self.refreshActiveTab()
                 case .failure(let error):
-                    if case HeliumBridgeError.automationDenied = error { self.activityReadsAllowed = false }
+                    let denied: Bool
+                    if case HeliumBridgeError.automationDenied = error {
+                        self.activityReadsAllowed = false
+                        denied = true
+                    } else {
+                        denied = false
+                    }
                     self.logger.error("Helium Automation failed: \(error.localizedDescription, privacy: .public)")
+                    self.permissions?.automationDenied = denied
                     self.permissions?.automationReady = false
                     self.permissions?.automationMessage = error.localizedDescription
                 }
             }
         }
+    }
+
+    private func handleHeliumLaunch() {
+        guard PermissionOnboardingPolicy.shouldAutoCheckAutomation(accessibilityTrusted: AXIsProcessTrusted()),
+              permissions?.automationReady != true else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self, self.permissions?.automationReady != true else { return }
+            self.checkAutomation()
+        }
+    }
+
+    private static func automationReadyMessage(tabCount: Int) -> String {
+        "Ready — \(tabCount) \(tabCount == 1 ? "tab" : "tabs") found"
     }
 
     func handle(type: CGEventType, event: CGEvent) -> Bool {
@@ -177,12 +265,20 @@ final class HeliarcController {
         case .failure(let error):
             logger.error("Switcher could not read Helium tabs: \(error.localizedDescription, privacy: .public)")
             cancel()
+            if case HeliumBridgeError.automationDenied = error {
+                activityReadsAllowed = false
+                permissions?.automationDenied = true
+            } else {
+                permissions?.automationDenied = false
+            }
             permissions?.automationReady = false
             permissions?.automationMessage = error.localizedDescription
         case .success(let snapshot):
             activityReadsAllowed = true
+            permissions?.automationWaitingForAccessibility = false
+            permissions?.automationDenied = false
             permissions?.automationReady = true
-            permissions?.automationMessage = "Ready — \(snapshot.tabs.count) tabs found"
+            permissions?.automationMessage = Self.automationReadyMessage(tabCount: snapshot.tabs.count)
             recency.observeWindow(
                 id: snapshot.windowID,
                 tabIDs: snapshot.tabs.map(\.id),
@@ -300,6 +396,7 @@ final class HeliarcController {
     private func refreshActiveTab() {
         guard !sessionActive, !activationInProgress,
               activityReadsAllowed,
+              AXIsProcessTrusted(),
               let app = NSWorkspace.shared.frontmostApplication,
               app.bundleIdentifier == HeliumBridge.bundleID else { return }
         if activityReadInFlight {
@@ -316,12 +413,20 @@ final class HeliarcController {
                 self.activityReadInFlight = false
                 if case .failure(HeliumBridgeError.automationDenied) = result {
                     self.activityReadsAllowed = false
+                    self.permissions?.automationDenied = true
+                    self.permissions?.automationReady = false
+                    self.permissions?.automationMessage = HeliumBridgeError.automationDenied.localizedDescription
                 }
                 // A delayed observation must not undo a newer switcher selection.
                 if self.activityGeneration == generation,
                    !self.sessionActive, !self.activationInProgress,
                    NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                    case .success(let activity) = result {
+                    self.activityReadsAllowed = true
+                    self.permissions?.automationWaitingForAccessibility = false
+                    self.permissions?.automationDenied = false
+                    self.permissions?.automationReady = true
+                    self.permissions?.automationMessage = Self.automationReadyMessage(tabCount: activity.tabIDs.count)
                     self.recency.observeWindow(
                         id: activity.windowID,
                         tabIDs: activity.tabIDs,

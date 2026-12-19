@@ -42,19 +42,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if shouldShowSetupOnLaunch {
             showSetup()
         }
-        controller.requestAccessibility()
-        controller.start()
-        if !controller.pollPermissions() {
-            let timer = Timer(timeInterval: 2, repeats: true) { [weak self] timer in
-                if self?.controller.pollPermissions() == true {
-                    timer.invalidate()
-                    self?.permissionTimer = nil
-                }
-            }
-            timer.tolerance = 0.5
-            RunLoop.main.add(timer, forMode: .common)
-            permissionTimer = timer
+        if !AXIsProcessTrusted() {
+            controller.requestAccessibility(openSettings: false)
         }
+        controller.start()
+        controller.pollPermissions()
+        updatePermissionPolling()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -80,16 +73,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 permissions: permissions,
                 settings: settings,
                 updateService: updateService,
-                requestAccessibility: { [weak self] in self?.controller.requestAccessibility() },
-                retryAutomation: { [weak self] in self?.controller.checkAutomation() },
-                requestScreenRecording: { [weak self] in self?.controller.requestScreenRecording() },
+                requestAccessibility: { [weak self] in
+                    self?.controller.requestAccessibility(openSettings: true)
+                    self?.updatePermissionPolling()
+                },
+                retryAutomation: { [weak self] in self?.controller.handleAutomationAction() },
+                requestScreenRecording: { [weak self] in
+                    self?.controller.requestScreenRecording()
+                    self?.updatePermissionPolling()
+                },
+                refreshOnActivate: { [weak self] in
+                    guard let self else { return }
+                    self.settings.refreshLaunchAtLogin()
+                    self.controller.refreshOnSetupActivate()
+                    self.updatePermissionPolling()
+                },
                 resetFaviconCache: { [weak self] in self?.controller.resetFaviconCache() },
                 sendFeedback: { [weak self] in self?.showFeedback() },
-                onClose: { [weak self] in self?.setupWindowController = nil }
+                onClose: { [weak self] in
+                    self?.setupWindowController = nil
+                    self?.updatePermissionPolling()
+                }
             )
         }
+        controller.pollPermissions()
+        updatePermissionPolling()
         setupWindowController?.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func updatePermissionPolling() {
+        let shouldPoll = PermissionOnboardingPolicy.shouldPollPermissions(
+            setupVisible: setupWindowController != nil,
+            accessibility: permissions.accessibility,
+            screenRecording: permissions.screenRecording
+        )
+        if !shouldPoll {
+            permissionTimer?.invalidate()
+            permissionTimer = nil
+            return
+        }
+        guard permissionTimer == nil else { return }
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.controller.pollPermissions()
+            self.updatePermissionPolling()
+        }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        permissionTimer = timer
     }
 
     @objc private func showFeedback() {
