@@ -103,10 +103,11 @@ Install Heliarc and grant optional Screen Recording permission in its setup wind
 No. Heliarc is an independent open-source project. Helium, Arc, and their respective marks belong to their owners.
 
 <!-- release:start -->
-### Latest release: 1.2.1
+### Latest release: 1.2.2
 
-- Added a Send feedback window (menu bar menu and settings) that files an anonymous public GitHub issue, optionally with app and system versions and a diagnostics ZIP.
-- Fixed the switcher showing a single "Untitled tab" while Picture-in-Picture is active.
+- Added an Animate tab switching setting to disable the focus-ring transition, and respected macOS Reduce Motion.
+- Placed newly opened background tabs next in the Ctrl-Tab switcher.
+- Fixed Cmd-V and standard Edit keyboard shortcuts in the Send feedback window.
 <!-- release:end -->
 
 ## Build from source
