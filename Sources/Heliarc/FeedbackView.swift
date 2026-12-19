@@ -155,6 +155,7 @@ struct FeedbackView: View {
 
         Switch tabs shortcut: \(settings.tabSwitch?.displayString ?? "disabled")
         Maximum recent tabs: \(settings.maxRecentTabs)
+        Tab switching animation: \(settings.animateSelection ? "on" : "off")
         Menu bar icon: \(settings.showMenuBarIcon ? "shown" : "hidden")
         Launch at login: \(settings.launchAtLogin ? "on" : "off")
         """

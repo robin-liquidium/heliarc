@@ -14,6 +14,7 @@ final class HeliarcSettings: ObservableObject {
     @Published var tabSwitch: ShortcutConfiguration? { didSet { save() } }
     @Published var maxRecentTabs: Int { didSet { save() } }
     @Published var showMenuBarIcon: Bool { didSet { save() } }
+    @Published var animateSelection: Bool { didSet { save() } }
     @Published private(set) var launchAtLogin = false
     @Published private(set) var launchAtLoginNeedsApproval = false
     @Published private(set) var launchAtLoginError: String?
@@ -26,6 +27,7 @@ final class HeliarcSettings: ObservableObject {
         tabSwitch = configuration.tabSwitch
         maxRecentTabs = configuration.maxRecentTabs
         showMenuBarIcon = configuration.showMenuBarIcon
+        animateSelection = configuration.animateSelection
         refreshLaunchAtLogin()
     }
 
@@ -34,6 +36,7 @@ final class HeliarcSettings: ObservableObject {
         tabSwitch = configuration.tabSwitch
         maxRecentTabs = configuration.maxRecentTabs
         showMenuBarIcon = configuration.showMenuBarIcon
+        animateSelection = configuration.animateSelection
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -70,7 +73,8 @@ final class HeliarcSettings: ObservableObject {
         let configuration = HeliarcConfiguration(
             tabSwitch: tabSwitch,
             maxRecentTabs: maxRecentTabs,
-            showMenuBarIcon: showMenuBarIcon
+            showMenuBarIcon: showMenuBarIcon,
+            animateSelection: animateSelection
         )
         guard let data = try? JSONEncoder().encode(configuration) else { return }
         defaults.set(data, forKey: Self.storageKey)
@@ -143,12 +147,16 @@ final class ShortcutRecorderNSView: NSView {
     var shortcut: ShortcutConfiguration? { didSet { needsDisplay = true } }
     var onRecorded: ((ShortcutConfiguration) -> Void)?
     private var recording = false
+    private var keyMonitor: Any?
+
+    deinit {
+        stopRecording()
+    }
 
     override var acceptsFirstResponder: Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        recording = true
-        needsDisplay = true
+        startRecording()
         window?.makeFirstResponder(self)
     }
 
@@ -161,16 +169,33 @@ final class ShortcutRecorderNSView: NSView {
     }
 
     override func resignFirstResponder() -> Bool {
+        stopRecording()
+        return super.resignFirstResponder()
+    }
+
+    private func startRecording() {
+        recording = true
+        needsDisplay = true
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.recording else { return event }
+            return self.record(event) ? nil : event
+        }
+    }
+
+    private func stopRecording() {
         recording = false
         needsDisplay = true
-        return super.resignFirstResponder()
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
     }
 
     private func record(_ event: NSEvent) -> Bool {
         guard recording else { return false }
         if event.keyCode == kVK_Escape {
-            recording = false
-            needsDisplay = true
+            stopRecording()
             window?.makeFirstResponder(nil)
             return true
         }
@@ -181,8 +206,7 @@ final class ShortcutRecorderNSView: NSView {
         if modifiers.contains(.option) { flags.insert(.maskAlternate) }
         if modifiers.contains(.command) { flags.insert(.maskCommand) }
         onRecorded?(ShortcutConfiguration(keyCode: Int64(event.keyCode), modifiers: flags.rawValue))
-        recording = false
-        needsDisplay = true
+        stopRecording()
         window?.makeFirstResponder(nil)
         return true
     }

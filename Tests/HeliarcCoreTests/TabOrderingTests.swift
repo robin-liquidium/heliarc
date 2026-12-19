@@ -34,7 +34,12 @@ final class TabOrderingTests: XCTestCase {
     }
 
     func testConfigurationClampsTabCountAndPreservesDisabledShortcut() throws {
-        let config = HeliarcConfiguration(tabSwitch: nil, maxRecentTabs: 99, showMenuBarIcon: false)
+        let config = HeliarcConfiguration(
+            tabSwitch: nil,
+            maxRecentTabs: 99,
+            showMenuBarIcon: false,
+            animateSelection: false
+        )
         XCTAssertEqual(config.maxRecentTabs, 10)
         let restored = try JSONDecoder().decode(
             HeliarcConfiguration.self,
@@ -42,12 +47,105 @@ final class TabOrderingTests: XCTestCase {
         )
         XCTAssertNil(restored.tabSwitch)
         XCTAssertFalse(restored.showMenuBarIcon)
+        XCTAssertFalse(restored.animateSelection)
     }
 
-    func testOlderConfigurationDefaultsToShowingMenuBarIcon() throws {
+    func testOlderConfigurationDefaultsToShowingMenuBarIconAndAnimating() throws {
         let oldJSON = #"{"tabSwitch":null,"maxRecentTabs":6}"#.data(using: .utf8)!
         let restored = try JSONDecoder().decode(HeliarcConfiguration.self, from: oldJSON)
         XCTAssertTrue(restored.showMenuBarIcon)
+        XCTAssertTrue(restored.animateSelection)
+    }
+
+    func testInsertingAfterFrontPlacesNewTabsBehindActiveWithoutDuplicates() {
+        XCTAssertEqual(
+            TabOrdering.insertingAfterFront(["4"], in: ["1", "2", "3"]),
+            ["1", "4", "2", "3"]
+        )
+        XCTAssertEqual(
+            TabOrdering.insertingAfterFront(["5", "4", "1", "4"], in: ["1", "2", "3"]),
+            ["1", "5", "4", "2", "3"]
+        )
+        XCTAssertEqual(
+            TabOrdering.insertingAfterFront(["4"], in: []),
+            ["4"]
+        )
+    }
+
+    func testNewlyOpenedBackgroundTabAppearsNextInSwitcher() {
+        var tracker = TabRecencyTracker()
+        let initialTabs = [
+            BrowserTab(id: "1", title: "One", url: "https://one.test"),
+            BrowserTab(id: "2", title: "Two", url: "https://two.test"),
+            BrowserTab(id: "3", title: "Three", url: "https://three.test"),
+        ]
+        tracker.recordActive("1")
+        tracker.recordActive("3")
+        tracker.observeWindow(id: "w1", tabIDs: initialTabs.map(\.id), activeID: "2")
+
+        // Pre-existing tabs are not promoted on first window observation.
+        XCTAssertEqual(
+            TabOrdering.candidates(tabs: initialTabs, activeID: "2", mostRecentIDs: tracker.mostRecentIDs),
+            [initialTabs[1], initialTabs[2], initialTabs[0]]
+        )
+
+        // Opening a background tab from active tab "2" places it immediately next, even under a tight limit.
+        let backgroundTab = BrowserTab(id: "4", title: "Four", url: "https://four.test")
+        let updatedTabs = [initialTabs[0], initialTabs[1], backgroundTab, initialTabs[2]]
+        tracker.observeWindow(id: "w1", tabIDs: updatedTabs.map(\.id), activeID: "2")
+
+        XCTAssertEqual(
+            TabOrdering.candidates(tabs: updatedTabs, activeID: "2", mostRecentIDs: tracker.mostRecentIDs, limit: 2),
+            [initialTabs[1], backgroundTab]
+        )
+    }
+
+    func testForegroundNewTabKeepsPreviousTabNext() {
+        var tracker = TabRecencyTracker()
+        tracker.observeWindow(id: "w1", tabIDs: ["1", "2"], activeID: "1")
+        tracker.observeWindow(id: "w1", tabIDs: ["1", "3", "2"], activeID: "3")
+        XCTAssertEqual(tracker.mostRecentIDs, ["3", "1"])
+    }
+
+    func testMultipleBackgroundTabsKeepConsistentNewestFirstOrder() {
+        var rapid = TabRecencyTracker()
+        rapid.observeWindow(id: "w1", tabIDs: ["1", "2"], activeID: "1")
+        rapid.observeWindow(id: "w1", tabIDs: ["1", "3", "4", "2"], activeID: "1")
+
+        var sequential = TabRecencyTracker()
+        sequential.observeWindow(id: "w1", tabIDs: ["1", "2"], activeID: "1")
+        sequential.observeWindow(id: "w1", tabIDs: ["1", "3", "2"], activeID: "1")
+        sequential.observeWindow(id: "w1", tabIDs: ["1", "3", "4", "2"], activeID: "1")
+
+        XCTAssertEqual(rapid.mostRecentIDs, ["1", "4", "3"])
+        XCTAssertEqual(rapid.mostRecentIDs, sequential.mostRecentIDs)
+    }
+
+    func testBackgroundTabAndImmediateFocusChangeKeepsPreviousTabNext() {
+        var tracker = TabRecencyTracker()
+        tracker.observeWindow(id: "w1", tabIDs: ["1", "2"], activeID: "1")
+        // Background tab "3" opens while leaving "1" for "4" before the next poll.
+        tracker.observeWindow(id: "w1", tabIDs: ["1", "3", "4", "2"], activeID: "4")
+        XCTAssertEqual(tracker.mostRecentIDs, ["4", "1", "3"])
+    }
+
+    func testSwitchingBetweenWindowsDoesNotPromotePreExistingTabs() {
+        var tracker = TabRecencyTracker()
+        tracker.observeWindow(id: "w1", tabIDs: ["1", "2"], activeID: "1", openWindowIDs: ["w1", "w2"])
+        tracker.observeWindow(id: "w2", tabIDs: ["10", "11"], activeID: "10", openWindowIDs: ["w1", "w2"])
+        XCTAssertEqual(tracker.mostRecentIDs, ["10", "1"])
+
+        // Returning to w1 with a new background tab "3" still puts "3" right after "1" for w1.
+        let w1Tabs = [
+            BrowserTab(id: "1", title: "One", url: "https://one.test"),
+            BrowserTab(id: "3", title: "Three", url: "https://three.test"),
+            BrowserTab(id: "2", title: "Two", url: "https://two.test"),
+        ]
+        tracker.observeWindow(id: "w1", tabIDs: w1Tabs.map(\.id), activeID: "1", openWindowIDs: ["w1", "w2"])
+        XCTAssertEqual(
+            TabOrdering.candidates(tabs: w1Tabs, activeID: "1", mostRecentIDs: tracker.mostRecentIDs),
+            [w1Tabs[0], w1Tabs[1], w1Tabs[2]]
+        )
     }
 
     func testCaptureLimiterDropsConcurrentAndRecentCaptures() {
