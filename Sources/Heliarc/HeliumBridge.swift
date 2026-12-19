@@ -34,7 +34,7 @@ enum HeliumBridgeError: LocalizedError {
         case .notRunning: return "Open Helium to verify Automation access"
         case .noWindow: return "Open a Helium window to verify Automation access"
         case .malformedReply: return "Helium returned an unexpected reply"
-        case .automationDenied: return "Allow Heliarc under System Settings → Privacy & Security → Automation → Helium."
+        case .automationDenied: return "Enable Helium under System Settings → Privacy & Security → Automation → Heliarc."
         case .appleEvent(let status): return "Helium Automation access failed (\(status))"
         }
     }
