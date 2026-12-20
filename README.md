@@ -45,7 +45,7 @@ The switcher uses the same Liquid Glass material as macOS itself, follows light 
 
 1. Download [`Heliarc.dmg`](https://github.com/robin-liquidium/heliarc/releases/latest/download/Heliarc.dmg).
 2. Drag Heliarc into Applications and open it.
-3. Allow Accessibility and Helium Automation when macOS asks.
+3. Allow Helium Automation when macOS asks (no Accessibility or Input Monitoring needed).
 4. Optionally allow Screen Recording for visual tab thumbnails.
 
 That is it. Nothing needs to be installed or configured inside Helium.
@@ -68,7 +68,7 @@ Versions before 1.1.0 did not include automatic updates, so they need one manual
 
 ## Lightweight by design
 
-Heliarc is written in pure AppKit and CoreAnimation with direct Mach Apple Events (no AppleScript runtime, no SwiftUI/AttributeGraph, no embedded WebKit or Sparkle framework) and event-driven tab tracking that sleeps at zero idle wakeups when you aren't interacting with Helium.
+Heliarc is written in pure AppKit and CoreAnimation with direct Mach Apple Events (no AppleScript runtime, no SwiftUI/AttributeGraph, no embedded WebKit or Sparkle framework) and foreground-only tab tracking that backs off when idle and drops to zero wakeups when you're in other apps.
 
 Heliarc captures one low-resolution HEIC thumbnail shortly after a tab becomes active or navigates to a new URL, whether you reached it through Heliarc or Helium. Opening the switcher refreshes the current tab asynchronously without blocking quick Ctrl-Tab switches. It does not continuously record the screen, and it skips redundant captures during rapid switching.
 
@@ -82,7 +82,7 @@ The installed universal app is roughly **2.8 MB** (~2.1 MB on Apple Silicon) wit
 
 ## Privacy
 
-Heliarc uses Accessibility for the global shortcut and tab activity notifications, Apple Events to track the active tab and read and activate tabs in the frontmost Helium window, and optional Screen Recording for thumbnails. While Helium is in the foreground, a lightweight periodic check also reconciles the active tab. Recency is tracked while Heliarc is running; extremely rapid switches may skip an intermediate tab.
+Heliarc uses macOS's standard hotkey registration while Helium is frontmost (no Accessibility or Input Monitoring permission required), Apple Events to track the active tab and read and activate tabs in the frontmost Helium window, and optional Screen Recording for thumbnails. While Helium is in the foreground, a lightweight periodic check tracks the active tab (backing off when idle and stopping completely in other apps). Recency is tracked while Heliarc is running; extremely rapid switches may skip an intermediate tab.
 
 Favicons are read from Helium's own local favicon database through a validated temporary snapshot, then stored in Heliarc's small persistent cache. The full database snapshot is discarded immediately after each lookup batch. If Helium has no icon, Heliarc falls back to the page's own `/favicon.ico` without browser cookies or stored credentials. Heliarc contains no analytics, advertising, crash-reporting SDK, or cloud backend.
 
@@ -105,11 +105,11 @@ Install Heliarc and grant optional Screen Recording permission in its setup wind
 No. Heliarc is an independent open-source project. Helium, Arc, and their respective marks belong to their owners.
 
 <!-- release:start -->
-### Latest release: 1.3.2
+### Latest release: 1.4.0
 
-- Sequenced first-launch Accessibility and Helium Automation prompts so macOS no longer stacks two permission dialogs on top of each other.
-- Updated Setup to open the exact System Settings privacy pane when retrying Accessibility, Screen Recording, or denied Automation permissions, and to refresh all permission and Login Items states automatically when returning from System Settings or launching Helium.
-- Kept Screen Recording status updating live while Setup is open without adding any idle background wakeups once Setup closes.
+- Removed the Accessibility and Input Monitoring permission requirement by switching shortcuts to macOS Carbon hotkeys scoped to Helium, eliminating the macOS 27.3 System & App Protection Override prompt and menu bar indicator.
+- Added click-to-switch, Return to confirm, and Left/Right arrow navigation while the tab switcher is open, along with synthetic key repeat when holding Tab.
+- Simplified Setup to only request Helium Automation (plus optional Screen Recording for tab thumbnails) and report shortcut conflicts inline if another app already claims your shortcut.
 <!-- release:end -->
 
 ## Build from source

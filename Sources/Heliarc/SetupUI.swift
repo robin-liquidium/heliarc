@@ -1,15 +1,14 @@
 import AppKit
 
 final class PermissionState {
-    var accessibility = AXIsProcessTrusted() { didSet { if accessibility != oldValue { notify() } } }
     var automationMessage = "Checking Helium…" { didSet { if automationMessage != oldValue { notify() } } }
     var automationReady = false { didSet { if automationReady != oldValue { notify() } } }
     var automationDenied = false { didSet { if automationDenied != oldValue { notify() } } }
-    var automationWaitingForAccessibility = !AXIsProcessTrusted() { didSet { if automationWaitingForAccessibility != oldValue { notify() } } }
     var screenRecording = CGPreflightScreenCaptureAccess() { didSet { if screenRecording != oldValue { notify() } } }
     var screenRecordingPreviouslyRequested = UserDefaults.standard.bool(forKey: HeliarcController.screenRecordingRequestedKey) {
         didSet { if screenRecordingPreviouslyRequested != oldValue { notify() } }
     }
+    var shortcutError: String? { didSet { if shortcutError != oldValue { notify() } } }
 
     private var observers: [UUID: () -> Void] = [:]
 
@@ -33,7 +32,6 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     private let permissions: PermissionState
     private let settings: HeliarcSettings
     private let updateService: UpdateService
-    private let onRequestAccessibility: () -> Void
     private let onRetryAutomation: () -> Void
     private let onRequestScreenRecording: () -> Void
     private let onRefreshOnActivate: () -> Void
@@ -46,11 +44,11 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     private var updateToken: UUID?
     private var activationObserver: NSObjectProtocol?
 
-    private let accessibilityRow = PermissionRowView(title: "Accessibility", buttonTitle: "Allow")
-    private let screenRecordingRow = PermissionRowView(title: "Screen Recording", buttonTitle: "Allow")
     private let automationRow = PermissionRowView(title: "Helium Automation", buttonTitle: "Retry")
+    private let screenRecordingRow = PermissionRowView(title: "Screen Recording", buttonTitle: "Allow")
 
     private let shortcutRecorder = ShortcutRecorderNSView()
+    private let shortcutErrorLabel = NSTextField(wrappingLabelWithString: "")
     private let maxTabsPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let animateToggle = NSButton(checkboxWithTitle: "Animate tab switching", target: nil, action: nil)
     private let menuBarToggle = NSButton(checkboxWithTitle: "Show Heliarc in menu bar", target: nil, action: nil)
@@ -71,7 +69,6 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         permissions: PermissionState,
         settings: HeliarcSettings,
         updateService: UpdateService,
-        requestAccessibility: @escaping () -> Void,
         retryAutomation: @escaping () -> Void,
         requestScreenRecording: @escaping () -> Void,
         refreshOnActivate: @escaping () -> Void,
@@ -82,7 +79,6 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         self.permissions = permissions
         self.settings = settings
         self.updateService = updateService
-        self.onRequestAccessibility = requestAccessibility
         self.onRetryAutomation = retryAutomation
         self.onRequestScreenRecording = requestScreenRecording
         self.onRefreshOnActivate = refreshOnActivate
@@ -175,10 +171,9 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         stack.addArrangedSubview(header)
 
         // Permissions
-        accessibilityRow.onAction = onRequestAccessibility
-        screenRecordingRow.onAction = onRequestScreenRecording
         automationRow.onAction = onRetryAutomation
-        for row in [accessibilityRow, screenRecordingRow, automationRow] {
+        screenRecordingRow.onAction = onRequestScreenRecording
+        for row in [automationRow, screenRecordingRow] {
             row.translatesAutoresizingMaskIntoConstraints = false
             stack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
@@ -220,6 +215,11 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         let shortcutRow = makeKeyValueRow(label: "Switch tabs", trailing: [shortcutRecorder, clearShortcut])
         settingsStack.addArrangedSubview(shortcutRow)
         shortcutRow.widthAnchor.constraint(equalTo: settingsStack.widthAnchor).isActive = true
+
+        shortcutErrorLabel.font = .systemFont(ofSize: 11)
+        shortcutErrorLabel.textColor = .systemRed
+        shortcutErrorLabel.isHidden = true
+        settingsStack.addArrangedSubview(shortcutErrorLabel)
 
         // Max recent tabs
         for count in 2...10 {
@@ -337,33 +337,25 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func refresh() {
-        accessibilityRow.update(
-            detail: permissions.accessibility ? "Ready" : "Required for the global Ctrl-Tab shortcut",
-            ready: permissions.accessibility,
-            buttonTitle: "Allow"
+        let automationButtonTitle = permissions.automationDenied ? "Open Settings" : "Retry"
+        automationRow.update(
+            detail: permissions.automationMessage,
+            ready: permissions.automationReady,
+            buttonTitle: automationButtonTitle
         )
         screenRecordingRow.update(
             detail: permissions.screenRecording ? "Ready — low-resolution thumbnail snapshots enabled" : "Optional — enables cached tab thumbnails",
             ready: permissions.screenRecording,
             buttonTitle: permissions.screenRecordingPreviouslyRequested ? "Open Settings" : "Allow"
         )
-        let automationButtonTitle: String
-        let waitingForAccessibility = permissions.automationWaitingForAccessibility && !permissions.accessibility
-        if permissions.automationDenied {
-            automationButtonTitle = "Open Settings"
-        } else if waitingForAccessibility {
-            automationButtonTitle = "Check"
-        } else {
-            automationButtonTitle = "Retry"
-        }
-        automationRow.update(
-            detail: permissions.automationMessage,
-            ready: permissions.automationReady,
-            buttonTitle: automationButtonTitle,
-            buttonEnabled: !waitingForAccessibility
-        )
 
         shortcutRecorder.shortcut = settings.tabSwitch
+        if let shortcutError = permissions.shortcutError {
+            shortcutErrorLabel.stringValue = shortcutError
+            shortcutErrorLabel.isHidden = false
+        } else {
+            shortcutErrorLabel.isHidden = true
+        }
         maxTabsPopup.selectItem(withTag: settings.maxRecentTabs)
         animateToggle.state = settings.animateSelection ? .on : .off
         menuBarToggle.state = settings.showMenuBarIcon ? .on : .off

@@ -1,44 +1,22 @@
 import AppKit
-import ApplicationServices
 import CoreGraphics
 
+/// Tracks Helium lifecycle and polls the active tab only while Helium is frontmost:
+/// fast polling while actively interacting, relaxed backoff while idle, and zero
+/// wakeups whenever Helium is not the frontmost application.
 final class HeliumActivityObserver {
-    private static let appNotifications: [CFString] = [
-        kAXFocusedUIElementChangedNotification as CFString,
-        kAXFocusedWindowChangedNotification as CFString,
-        kAXTitleChangedNotification as CFString,
-    ]
-    private static let windowTitleNotification = kAXTitleChangedNotification as CFString
-    private static let debounceInterval: TimeInterval = 0.15
-    private static let fallbackInterval: TimeInterval = 2.5
-    private static let fallbackTolerance: TimeInterval = 0.5
+    private static let activePollInterval: TimeInterval = 0.4
+    private static let activePollTolerance: TimeInterval = 0.08
+    private static let idlePollInterval: TimeInterval = 2.5
+    private static let idlePollTolerance: TimeInterval = 1.0
     private static let idleInputThreshold: TimeInterval = 8.0
-
-    private final class CallbackContext {
-        weak var owner: HeliumActivityObserver?
-        var isActive = true
-
-        init(owner: HeliumActivityObserver) {
-            self.owner = owner
-        }
-
-        func notify(notification: CFString) {
-            guard isActive else { return }
-            owner?.handleAccessibilityChange(notification)
-        }
-    }
 
     private let workspace: NSWorkspace
     private let onChange: () -> Void
     private let onHeliumLaunch: () -> Void
     private var workspaceObservers: [NSObjectProtocol] = []
-    private var accessibilityObserver: AXObserver?
-    private var accessibilityApplication: AXUIElement?
-    private var observedWindow: AXUIElement?
-    private var accessibilityPID: pid_t?
-    private var callbackContext: CallbackContext?
-    private var fallbackTimer: Timer?
-    private var debounceWorkItem: DispatchWorkItem?
+    private var pollTimer: Timer?
+    private var pollingInIdleMode = false
     private var started = false
 
     init(
@@ -52,10 +30,8 @@ final class HeliumActivityObserver {
     }
 
     deinit {
-        debounceWorkItem?.cancel()
-        fallbackTimer?.invalidate()
+        stopPollTimer()
         workspaceObservers.forEach(workspace.notificationCenter.removeObserver)
-        removeAccessibilityObserver()
     }
 
     func start() {
@@ -68,8 +44,7 @@ final class HeliumActivityObserver {
 
     func refresh() {
         guard started else { return }
-        reattachAccessibilityObserverIfNeeded()
-        updateFallbackTimer()
+        updatePollTimer()
     }
 
     private func observeWorkspaceLifecycle() {
@@ -86,140 +61,56 @@ final class HeliumActivityObserver {
                 guard let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey]
                         as? NSRunningApplication,
                       application.bundleIdentifier == HeliumBridge.bundleID else { return }
-                self?.handleLifecycleNotification(name, application: application)
+                self?.handleLifecycleNotification(name)
             }
         }
     }
 
-    private func handleLifecycleNotification(
-        _ name: Notification.Name,
-        application: NSRunningApplication
-    ) {
-        if name == NSWorkspace.didTerminateApplicationNotification {
-            debounceWorkItem?.cancel()
-            debounceWorkItem = nil
-            if accessibilityPID == application.processIdentifier {
-                removeAccessibilityObserver()
-            }
-            updateFallbackTimer()
-            return
-        }
-
-        reattachAccessibilityObserverIfNeeded(preferredApplication: application)
-        updateFallbackTimer()
+    private func handleLifecycleNotification(_ name: Notification.Name) {
+        updatePollTimer()
         if name == NSWorkspace.didLaunchApplicationNotification {
             onHeliumLaunch()
         } else if name == NSWorkspace.didActivateApplicationNotification {
-            reattachFocusedWindowTitleObserver()
             onChange()
         }
     }
 
-    private func reattachAccessibilityObserverIfNeeded(
-        preferredApplication: NSRunningApplication? = nil
-    ) {
-        guard AXIsProcessTrusted(),
-              let application = runningHelium(preferredApplication: preferredApplication) else {
-            removeAccessibilityObserver()
-            return
-        }
-
-        let pid = application.processIdentifier
-        guard pid != accessibilityPID || accessibilityObserver == nil else { return }
-        removeAccessibilityObserver()
-
-        var observer: AXObserver?
-        let createResult = AXObserverCreate(pid, Self.accessibilityCallback, &observer)
-        guard createResult == .success, let observer else { return }
-
-        let applicationElement = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(applicationElement, 0.25)
-        let context = CallbackContext(owner: self)
-        let refcon = Unmanaged.passUnretained(context).toOpaque()
-        var registeredCount = 0
-        for notification in Self.appNotifications {
-            let result = AXObserverAddNotification(observer, applicationElement, notification, refcon)
-            if result == .success || result == .notificationAlreadyRegistered {
-                registeredCount += 1
-            }
-        }
-
-        guard registeredCount > 0 else {
-            context.isActive = false
-            return
-        }
-
-        accessibilityObserver = observer
-        accessibilityApplication = applicationElement
-        accessibilityPID = pid
-        callbackContext = context
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
-        reattachFocusedWindowTitleObserver()
-    }
-
-    /// Chromium/Helium emits `kAXTitleChangedNotification` on the focused window element
-    /// whenever the user switches tabs or navigates, letting us react immediately without polling.
-    private func reattachFocusedWindowTitleObserver() {
-        guard let observer = accessibilityObserver,
-              let appElement = accessibilityApplication,
-              let context = callbackContext else { return }
-
-        var focusedValue: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &focusedValue)
-        guard result == .success, let focusedValue, CFGetTypeID(focusedValue) == AXUIElementGetTypeID() else {
-            return
-        }
-        let windowElement = unsafeBitCast(focusedValue, to: AXUIElement.self)
-        AXUIElementSetMessagingTimeout(windowElement, 0.25)
-        if let observedWindow, CFEqual(observedWindow, windowElement) {
-            return
-        }
-        if let observedWindow {
-            AXObserverRemoveNotification(observer, observedWindow, Self.windowTitleNotification)
-        }
-        let refcon = Unmanaged.passUnretained(context).toOpaque()
-        let addResult = AXObserverAddNotification(observer, windowElement, Self.windowTitleNotification, refcon)
-        if addResult == .success || addResult == .notificationAlreadyRegistered {
-            observedWindow = windowElement
-        } else {
-            observedWindow = nil
-        }
-    }
-
-    private func removeAccessibilityObserver() {
-        callbackContext?.isActive = false
-        if let observer = accessibilityObserver {
-            if let observedWindow {
-                AXObserverRemoveNotification(observer, observedWindow, Self.windowTitleNotification)
-            }
-            if let application = accessibilityApplication {
-                for notification in Self.appNotifications {
-                    AXObserverRemoveNotification(observer, application, notification)
-                }
-            }
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
-        }
-        observedWindow = nil
-        accessibilityObserver = nil
-        accessibilityApplication = nil
-        accessibilityPID = nil
-        callbackContext = nil
-    }
-
-    private func updateFallbackTimer() {
+    private func updatePollTimer() {
         guard isHeliumForeground else {
-            fallbackTimer?.invalidate()
-            fallbackTimer = nil
+            stopPollTimer()
             return
         }
-        guard fallbackTimer == nil else { return }
-        let timer = Timer(timeInterval: Self.fallbackInterval, repeats: true) { [weak self] _ in
-            guard let self, self.isHeliumForeground, self.userRecentlyActive else { return }
-            self.onChange()
+        let idleMode = !userRecentlyActive
+        if pollTimer != nil && pollingInIdleMode == idleMode {
+            return
         }
-        timer.tolerance = Self.fallbackTolerance
+        stopPollTimer()
+        pollingInIdleMode = idleMode
+        let interval = idleMode ? Self.idlePollInterval : Self.activePollInterval
+        let tolerance = idleMode ? Self.idlePollTolerance : Self.activePollTolerance
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            guard self.isHeliumForeground else {
+                self.stopPollTimer()
+                return
+            }
+            if self.userRecentlyActive {
+                if self.pollingInIdleMode {
+                    self.updatePollTimer()
+                }
+                self.onChange()
+            } else if !self.pollingInIdleMode {
+                self.updatePollTimer()
+            }
+        }
+        timer.tolerance = tolerance
         RunLoop.main.add(timer, forMode: .common)
-        fallbackTimer = timer
+        pollTimer = timer
+    }
+
+    private func stopPollTimer() {
+        pollTimer?.invalidate()
+        pollTimer = nil
     }
 
     private var userRecentlyActive: Bool {
@@ -228,47 +119,7 @@ final class HeliumActivityObserver {
         return idle < Self.idleInputThreshold
     }
 
-    private func handleAccessibilityChange(_ notification: CFString) {
-        guard isHeliumForeground else { return }
-        if CFEqual(notification, kAXFocusedWindowChangedNotification as CFString) {
-            reattachFocusedWindowTitleObserver()
-        }
-        // Title changes signal an actual tab switch or navigation; fire promptly.
-        if CFEqual(notification, Self.windowTitleNotification) {
-            debounceWorkItem?.cancel()
-            debounceWorkItem = nil
-            onChange()
-            return
-        }
-        // Coalesce noisy focus changes (typing/clicking inside web content).
-        debounceWorkItem?.cancel()
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self, self.isHeliumForeground else { return }
-            self.onChange()
-        }
-        debounceWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.debounceInterval, execute: workItem)
-    }
-
-    private func runningHelium(
-        preferredApplication: NSRunningApplication? = nil
-    ) -> NSRunningApplication? {
-        if let preferredApplication,
-           preferredApplication.bundleIdentifier == HeliumBridge.bundleID,
-           !preferredApplication.isTerminated {
-            return preferredApplication
-        }
-        return workspace.runningApplications.first {
-            $0.bundleIdentifier == HeliumBridge.bundleID && !$0.isTerminated
-        }
-    }
-
     private var isHeliumForeground: Bool {
         workspace.frontmostApplication?.bundleIdentifier == HeliumBridge.bundleID
-    }
-
-    private static let accessibilityCallback: AXObserverCallback = { _, _, notification, refcon in
-        guard let refcon else { return }
-        Unmanaged<CallbackContext>.fromOpaque(refcon).takeUnretainedValue().notify(notification: notification)
     }
 }

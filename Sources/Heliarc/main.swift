@@ -1,5 +1,4 @@
 import AppKit
-import ApplicationServices
 import HeliarcCore
 import OSLog
 
@@ -42,9 +41,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if shouldShowSetupOnLaunch {
             showSetup()
         }
-        if !AXIsProcessTrusted() {
-            controller.requestAccessibility(openSettings: false)
-        }
         controller.start()
         controller.pollPermissions()
         updatePermissionPolling()
@@ -60,10 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     /// Heliarc is a menu bar utility, so a launch at login stays in the background.
-    /// The setup window opens only when the user opened the app themselves or when
-    /// Heliarc cannot work without the Accessibility permission.
+    /// The setup window opens only when the user opened the app themselves.
     private var shouldShowSetupOnLaunch: Bool {
-        !launchedAtLogin || !AXIsProcessTrusted()
+        !launchedAtLogin
     }
 
     @objc private func showSetup() {
@@ -73,10 +68,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 permissions: permissions,
                 settings: settings,
                 updateService: updateService,
-                requestAccessibility: { [weak self] in
-                    self?.controller.requestAccessibility(openSettings: true)
-                    self?.updatePermissionPolling()
-                },
                 retryAutomation: { [weak self] in self?.controller.handleAutomationAction() },
                 requestScreenRecording: { [weak self] in
                     self?.controller.requestScreenRecording()
@@ -105,7 +96,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func updatePermissionPolling() {
         let shouldPoll = PermissionOnboardingPolicy.shouldPollPermissions(
             setupVisible: setupWindowController != nil,
-            accessibility: permissions.accessibility,
             screenRecording: permissions.screenRecording
         )
         if !shouldPoll {
