@@ -23,5 +23,9 @@ let package = Package(
             name: "HeliarcCoreTests",
             dependencies: ["HeliarcCore"]
         ),
+        .testTarget(
+            name: "HeliarcUITests",
+            dependencies: ["Heliarc", "HeliarcCore"]
+        ),
     ]
 )
