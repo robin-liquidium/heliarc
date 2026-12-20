@@ -732,6 +732,45 @@ final class SwitcherPanel: NSPanel {
         switcherView.reapplySelectionTransforms()
     }
 
+    /// Prepares and lays out the switcher panel offscreen for headless UI tests without activating
+    /// the app or ordering the panel on screen.
+    func presentOffscreenForTesting(
+        tabs: [BrowserTab],
+        selectedIndex: Int,
+        animateSelection: Bool = false,
+        thumbnails: [String: CachedImage] = [:],
+        favicons: [String: CachedImage] = [:],
+        over browserFrame: NSRect = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    ) {
+        let tabCount = tabs.count
+        let contentWidth = CGFloat(tabCount) * Metrics.cardWidth
+            + CGFloat(max(0, tabCount - 1)) * Metrics.cardSpacing
+            + Metrics.padding * 2
+        let maxWidth = min(browserFrame.width - 40, 1_200)
+        let width = min(contentWidth, maxWidth)
+        let size = NSSize(width: width, height: Metrics.panelHeight)
+
+        setContentSize(size)
+        setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        if let legacyBorderLayer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            legacyBorderLayer.frame = CGRect(origin: .zero, size: size)
+            CATransaction.commit()
+        }
+
+        switcherView.show(
+            tabs: tabs,
+            selectedIndex: selectedIndex,
+            animateSelection: animateSelection,
+            thumbnails: thumbnails,
+            favicons: favicons,
+            panelSize: size
+        )
+        contentView?.layoutSubtreeIfNeeded()
+        switcherView.reapplySelectionTransforms()
+    }
+
     func select(_ index: Int) {
         switcherView.select(index)
     }
