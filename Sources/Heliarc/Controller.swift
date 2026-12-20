@@ -232,8 +232,10 @@ final class HeliarcController {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.activationWatchdog?.cancel()
-            self?.activationWatchdog = nil
+            guard let self else { return }
+            self.activationWatchdog?.cancel()
+            self.activationWatchdog = nil
+            self.reconcileModifiersIfActive()
         }
         resignActiveObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification,
@@ -259,6 +261,14 @@ final class HeliarcController {
         if let resignActiveObserver {
             NotificationCenter.default.removeObserver(resignActiveObserver)
             self.resignActiveObserver = nil
+        }
+    }
+
+    private func reconcileModifiersIfActive() {
+        guard sessionActive, !commitPending, NSApp.isActive else { return }
+        let baseModifiers = HotKeyService.appKitBaseModifiers(from: settings.tabSwitch?.modifiers ?? 0)
+        if baseModifiers.isEmpty || !NSEvent.modifierFlags.contains(baseModifiers) {
+            commit()
         }
     }
 
@@ -370,6 +380,8 @@ final class HeliarcController {
                 commit()
                 return
             }
+            reconcileModifiersIfActive()
+            guard sessionActive else { return }
 
             let hotThumbnails = thumbnails.cachedInMemory(for: candidates)
             let hotFavicons = favicons.cachedInMemory(for: candidates)
