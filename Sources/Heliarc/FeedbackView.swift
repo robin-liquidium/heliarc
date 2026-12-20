@@ -342,9 +342,9 @@ final class FeedbackWindowController: NSWindowController, NSWindowDelegate, NSTe
         Helium: \(metadata.heliumVersion ?? "not found")
         macOS: \(metadata.macOSVersion) (\(metadata.architecture))
 
-        Accessibility: \(permissions.accessibility ? "allowed" : "not allowed")
-        Screen Recording: \(permissions.screenRecording ? "allowed" : "not allowed")
         Helium Automation: \(permissions.automationMessage)
+        Screen Recording: \(permissions.screenRecording ? "allowed" : "not allowed")
+        Shortcut status: \(permissions.shortcutError ?? "ready")
 
         Switch tabs shortcut: \(settings.tabSwitch?.displayString ?? "disabled")
         Maximum recent tabs: \(settings.maxRecentTabs)

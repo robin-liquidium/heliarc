@@ -172,9 +172,6 @@ public enum CachePruningPolicy {
 }
 
 public enum PermissionOnboardingPolicy {
-    public static let accessibilitySettingsURL = URL(
-        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-    )!
     public static let screenRecordingSettingsURL = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
     )!
@@ -182,22 +179,13 @@ public enum PermissionOnboardingPolicy {
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
     )!
 
-    /// Avoids stacking macOS's Automation consent prompt on top of the Accessibility prompt
-    /// during first launch by waiting until Accessibility is granted.
-    public static func shouldAutoCheckAutomation(accessibilityTrusted: Bool) -> Bool {
-        accessibilityTrusted
-    }
-
-    /// Polls while Accessibility is missing (to install the global shortcut tap automatically),
-    /// or while Setup is open and Screen Recording is not yet granted. Returns false once
-    /// satisfied so idle wakeups drop to zero.
+    /// Polls only while Setup is open and Screen Recording is not yet granted,
+    /// keeping idle wakeups at zero once Setup is closed or permission is granted.
     public static func shouldPollPermissions(
         setupVisible: Bool,
-        accessibility: Bool,
         screenRecording: Bool
     ) -> Bool {
-        if !accessibility { return true }
-        return setupVisible && !screenRecording
+        setupVisible && !screenRecording
     }
 
     /// `CGRequestScreenCaptureAccess()` only shows a system dialog once per app.
@@ -207,6 +195,28 @@ public enum PermissionOnboardingPolicy {
         previouslyRequested: Bool
     ) -> Bool {
         !hasPermission && previouslyRequested
+    }
+}
+
+public enum ShortcutRegistrationPolicy {
+    /// Heliarc only registers its Carbon shortcut while Helium is frontmost (or a
+    /// switcher session is actively open) so the shortcut never interferes with other apps.
+    public static func shouldRegisterShortcut(
+        hasShortcut: Bool,
+        heliumFrontmost: Bool,
+        sessionActive: Bool
+    ) -> Bool {
+        hasShortcut && (heliumFrontmost || sessionActive)
+    }
+
+    /// Clamps macOS key-repeat timings so a zero or bogus system value never creates a tight loop.
+    public static func sanitizedKeyRepeat(
+        delay: TimeInterval,
+        interval: TimeInterval
+    ) -> (delay: TimeInterval, interval: TimeInterval) {
+        let safeDelay = delay.isFinite && delay > 0 ? min(max(delay, 0.15), 2.0) : 0.35
+        let safeInterval = interval.isFinite && interval > 0 ? min(max(interval, 0.03), 0.5) : 0.08
+        return (safeDelay, safeInterval)
     }
 }
 

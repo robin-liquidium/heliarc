@@ -388,6 +388,7 @@ private extension NSAppearance {
 
 private final class SwitcherContentView: NSView {
     private let onHover: (Int) -> Void
+    private let onClick: (Int) -> Void
     private var cardPool: [TabCardView] = []
     private var activeCards: [TabCardView] = []
     private var cardByTabID: [String: TabCardView] = [:]
@@ -398,8 +399,9 @@ private final class SwitcherContentView: NSView {
     private var hoverEnabled = false
     private var trackingArea: NSTrackingArea?
 
-    init(onHover: @escaping (Int) -> Void) {
+    init(onHover: @escaping (Int) -> Void, onClick: @escaping (Int) -> Void) {
         self.onHover = onHover
+        self.onClick = onClick
         super.init(frame: .zero)
         wantsLayer = true
         layer?.masksToBounds = false
@@ -449,6 +451,13 @@ private final class SwitcherContentView: NSView {
                 }
                 return
             }
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let index = activeCards.firstIndex(where: { $0.frame.contains(point) }) {
+            onClick(index)
         }
     }
 
@@ -635,11 +644,11 @@ final class SwitcherPanel: NSPanel {
     private let switcherView: SwitcherContentView
     private var legacyBorderLayer: CALayer?
 
-    init(onHover: @escaping (Int) -> Void) {
-        switcherView = SwitcherContentView(onHover: onHover)
+    init(onHover: @escaping (Int) -> Void, onClick: @escaping (Int) -> Void) {
+        switcherView = SwitcherContentView(onHover: onHover, onClick: onClick)
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 800, height: Metrics.panelHeight),
-            styleMask: [.borderless, .nonactivatingPanel],
+            styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
@@ -677,7 +686,7 @@ final class SwitcherPanel: NSPanel {
         }
     }
 
-    override var canBecomeKey: Bool { false }
+    override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
     func present(
@@ -717,7 +726,8 @@ final class SwitcherPanel: NSPanel {
             favicons: favicons,
             panelSize: size
         )
-        orderFrontRegardless()
+        makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
         contentView?.layoutSubtreeIfNeeded()
         switcherView.reapplySelectionTransforms()
     }

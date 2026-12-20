@@ -1,5 +1,4 @@
 import AppKit
-import ApplicationServices
 import Carbon.HIToolbox
 import HeliarcCore
 import OSLog
@@ -12,6 +11,10 @@ final class HeliarcController {
     private lazy var activityObserver = HeliumActivityObserver(
         onChange: { [weak self] in self?.refreshActiveTab() },
         onHeliumLaunch: { [weak self] in self?.handleHeliumLaunch() }
+    )
+    private lazy var hotKeyService = HotKeyService(
+        onStep: { [weak self] backward in self?.cycle(backward: backward) },
+        onErrorChange: { [weak self] error in self?.permissions?.shortcutError = error }
     )
     private var activityReadInFlight = false
     private var activityReadPending = false
@@ -26,7 +29,12 @@ final class HeliarcController {
     private let thumbnails = ThumbnailService()
     private let favicons = FaviconService()
     private var panel: SwitcherPanel?
-    private var eventTap: CFMachPort?
+    private var localEventMonitor: Any?
+    private var becomeActiveObserver: NSObjectProtocol?
+    private var resignActiveObserver: NSObjectProtocol?
+    private var activationWatchdog: DispatchWorkItem?
+    private var settingsToken: UUID?
+    private var targetHeliumApp: NSRunningApplication?
     private var candidates: [BrowserTab] = []
     private var tabIndices: [String: Int] = [:]
     private var selectedIndex = 0
@@ -38,7 +46,6 @@ final class HeliarcController {
     private var commitPending = false
     private var thumbnailCaptureGeneration = 0
     private var recency = TabRecencyTracker()
-    private var lastAccessibilityState: Bool?
     private var lastScreenRecordingState: Bool?
     private let settings: HeliarcSettings
     var permissions: PermissionState?
@@ -47,55 +54,38 @@ final class HeliarcController {
         self.settings = settings
     }
 
+    deinit {
+        if let settingsToken { settings.removeObserver(settingsToken) }
+        removeSessionMonitors()
+        hotKeyService.stop()
+    }
+
     func start() {
         logger.info("Heliarc started")
-        installEventTapIfAllowed()
-        if PermissionOnboardingPolicy.shouldAutoCheckAutomation(accessibilityTrusted: AXIsProcessTrusted()) {
-            checkAutomation()
-        } else {
-            permissions?.automationWaitingForAccessibility = true
-            permissions?.automationReady = false
-            permissions?.automationDenied = false
-            permissions?.automationMessage = "Checked automatically once Accessibility is allowed"
+        settingsToken = settings.addObserver { [weak self] in
+            guard let self else { return }
+            self.hotKeyService.updateShortcut(self.settings.tabSwitch)
         }
+        hotKeyService.start(shortcut: settings.tabSwitch)
+        permissions?.shortcutError = hotKeyService.registrationError
+        checkAutomation()
         activityObserver.start()
     }
 
-    func requestAccessibility(openSettings: Bool = false) {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        let trusted = AXIsProcessTrustedWithOptions(options)
-        if openSettings, !trusted {
-            NSWorkspace.shared.open(PermissionOnboardingPolicy.accessibilitySettingsURL)
-        }
-    }
-
-    @discardableResult
-    func pollPermissions() -> Bool {
-        let trusted = AXIsProcessTrusted()
+    func pollPermissions() {
         let screenRecording = thumbnails.hasPermission
-        let accessibilityJustGranted = lastAccessibilityState == false && trusted
         let screenRecordingJustGranted = lastScreenRecordingState == false && screenRecording
 
-        permissions?.accessibility = trusted
         permissions?.screenRecording = screenRecording
-        if lastAccessibilityState != trusted {
-            logger.info("Accessibility trusted: \(trusted, privacy: .public)")
-            lastAccessibilityState = trusted
-        }
+        permissions?.shortcutError = hotKeyService.registrationError
         lastScreenRecordingState = screenRecording
 
-        installEventTapIfAllowed()
         activityObserver.refresh()
 
-        if accessibilityJustGranted {
-            permissions?.automationWaitingForAccessibility = false
-            checkAutomation()
-        }
         if screenRecordingJustGranted {
             observedActiveTab = nil
             refreshActiveTab()
         }
-        return trusted
     }
 
     func requestScreenRecording() {
@@ -122,9 +112,6 @@ final class HeliarcController {
     }
 
     func handleAutomationAction() {
-        guard PermissionOnboardingPolicy.shouldAutoCheckAutomation(accessibilityTrusted: AXIsProcessTrusted()) else {
-            return
-        }
         if permissions?.automationDenied == true {
             NSWorkspace.shared.open(PermissionOnboardingPolicy.automationSettingsURL)
         } else {
@@ -133,8 +120,8 @@ final class HeliarcController {
     }
 
     func refreshOnSetupActivate() {
-        let trusted = pollPermissions()
-        if trusted, !automationCheckInFlight {
+        pollPermissions()
+        if !automationCheckInFlight {
             checkAutomation()
         }
     }
@@ -146,7 +133,6 @@ final class HeliarcController {
     func checkAutomation() {
         guard !automationCheckInFlight else { return }
         automationCheckInFlight = true
-        permissions?.automationWaitingForAccessibility = false
         bridge.snapshot { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -183,8 +169,7 @@ final class HeliarcController {
     }
 
     private func handleHeliumLaunch() {
-        guard PermissionOnboardingPolicy.shouldAutoCheckAutomation(accessibilityTrusted: AXIsProcessTrusted()),
-              permissions?.automationReady != true else { return }
+        guard permissions?.automationReady != true else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self, self.permissions?.automationReady != true else { return }
             self.checkAutomation()
@@ -195,51 +180,141 @@ final class HeliarcController {
         "Ready — \(tabCount) \(tabCount == 1 ? "tab" : "tabs") found"
     }
 
-    func handle(type: CGEventType, event: CGEvent) -> Bool {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            logger.notice("Shortcut event tap was disabled by macOS; re-enabling")
-            if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: true) }
-            return false
-        }
-        let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-        let modifierMask = CGEventFlags([.maskControl, .maskShift, .maskCommand, .maskAlternate]).rawValue
-        let currentModifiers = event.flags.rawValue & modifierMask
-        let shortcut = settings.tabSwitch
-        let baseModifiers = (shortcut?.modifiers ?? 0) & ~CGEventFlags.maskShift.rawValue
-        let currentBaseModifiers = currentModifiers & ~CGEventFlags.maskShift.rawValue
-        if type == .keyDown, let shortcut,
-           keyCode == shortcut.keyCode,
-           currentBaseModifiers == baseModifiers,
-           NSWorkspace.shared.frontmostApplication?.bundleIdentifier == HeliumBridge.bundleID {
-            cycle(backward: currentModifiers & CGEventFlags.maskShift.rawValue != 0)
-            return true
-        }
-        if type == .keyDown, keyCode == kVK_Escape, sessionActive {
-            cancel()
-            return true
-        }
-        if type == .flagsChanged, sessionActive,
-           baseModifiers == 0 || currentModifiers & baseModifiers != baseModifiers {
-            commit()
-        }
-        return false
-    }
-
     private func obtainPanel() -> SwitcherPanel {
         if let panel { return panel }
-        let created = SwitcherPanel { [weak self] hoveredIndex in
-            self?.select(hoveredIndex)
-        }
+        let created = SwitcherPanel(
+            onHover: { [weak self] hoveredIndex in
+                self?.select(hoveredIndex)
+            },
+            onClick: { [weak self] clickedIndex in
+                guard let self else { return }
+                self.select(clickedIndex)
+                self.commit()
+            }
+        )
         panel = created
         return created
     }
 
+    private func beginSession(heliumApp: NSRunningApplication) {
+        targetHeliumApp = heliumApp
+        sessionActive = true
+        hotKeyService.setSessionActive(true)
+        installSessionMonitors()
+        // Activate Heliarc so AppKit delivers local `flagsChanged` and `keyDown` events
+        // directly to the switcher with zero Accessibility or Input Monitoring TCC.
+        NSApp.activate(ignoringOtherApps: true)
+        scheduleActivationWatchdogIfNeeded()
+    }
+
+    private func scheduleActivationWatchdogIfNeeded() {
+        activationWatchdog?.cancel()
+        activationWatchdog = nil
+        guard sessionActive, !NSApp.isActive else { return }
+        let generation = snapshotGeneration
+        let watchdog = DispatchWorkItem { [weak self] in
+            guard let self, self.sessionActive, self.snapshotGeneration == generation, !NSApp.isActive else { return }
+            self.logger.notice("Switcher activation did not complete in time; committing selected tab")
+            self.commit()
+        }
+        activationWatchdog = watchdog
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: watchdog)
+    }
+
+    private func installSessionMonitors() {
+        removeSessionMonitors()
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
+            guard let self else { return event }
+            return self.handleLocalEvent(event)
+        }
+        becomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.activationWatchdog?.cancel()
+            self.activationWatchdog = nil
+            self.reconcileModifiersIfActive()
+        }
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.sessionActive else { return }
+            self.cancel(restoreHeliumFocus: false)
+        }
+    }
+
+    private func removeSessionMonitors() {
+        activationWatchdog?.cancel()
+        activationWatchdog = nil
+        if let localEventMonitor {
+            NSEvent.removeMonitor(localEventMonitor)
+            self.localEventMonitor = nil
+        }
+        if let becomeActiveObserver {
+            NotificationCenter.default.removeObserver(becomeActiveObserver)
+            self.becomeActiveObserver = nil
+        }
+        if let resignActiveObserver {
+            NotificationCenter.default.removeObserver(resignActiveObserver)
+            self.resignActiveObserver = nil
+        }
+    }
+
+    private func reconcileModifiersIfActive() {
+        guard sessionActive, !commitPending, NSApp.isActive else { return }
+        let baseModifiers = HotKeyService.appKitBaseModifiers(from: settings.tabSwitch?.modifiers ?? 0)
+        if baseModifiers.isEmpty || !NSEvent.modifierFlags.contains(baseModifiers) {
+            commit()
+        }
+    }
+
+    private func handleLocalEvent(_ event: NSEvent) -> NSEvent? {
+        guard sessionActive else { return event }
+        if event.type == .flagsChanged {
+            let baseModifiers = HotKeyService.appKitBaseModifiers(from: settings.tabSwitch?.modifiers ?? 0)
+            if baseModifiers.isEmpty || !event.modifierFlags.contains(baseModifiers) {
+                commit()
+                return nil
+            }
+            return event
+        }
+        if event.type == .keyDown {
+            switch Int(event.keyCode) {
+            case kVK_Escape:
+                cancel()
+                return nil
+            case kVK_Return, kVK_ANSI_KeypadEnter:
+                commit()
+                return nil
+            case kVK_LeftArrow:
+                cycle(backward: true)
+                return nil
+            case kVK_RightArrow:
+                cycle(backward: false)
+                return nil
+            default:
+                return event
+            }
+        }
+        return event
+    }
+
     private func cycle(backward: Bool) {
+        guard !commitPending else { return }
         let step = backward ? -1 : 1
         if sessionActive, !loading, !candidates.isEmpty {
             let next = (selectedIndex + step + candidates.count) % candidates.count
             select(next)
             return
+        }
+        if !sessionActive {
+            guard let frontmost = NSWorkspace.shared.frontmostApplication,
+                  frontmost.bundleIdentifier == HeliumBridge.bundleID else { return }
+            beginSession(heliumApp: frontmost)
         }
         thumbnailCaptureGeneration &+= 1
         activityThumbnailGeneration &+= 1
@@ -247,8 +322,8 @@ final class HeliarcController {
         guard !loading else { return }
         activityGeneration &+= 1
         loading = true
-        sessionActive = true
         snapshotGeneration &+= 1
+        scheduleActivationWatchdogIfNeeded()
         let generation = snapshotGeneration
         bridge.snapshot { [weak self] result in
             DispatchQueue.main.async {
@@ -275,7 +350,6 @@ final class HeliarcController {
             permissions?.automationMessage = error.localizedDescription
         case .success(let snapshot):
             activityReadsAllowed = true
-            permissions?.automationWaitingForAccessibility = false
             permissions?.automationDenied = false
             permissions?.automationReady = true
             permissions?.automationMessage = Self.automationReadyMessage(tabCount: snapshot.tabs.count)
@@ -306,6 +380,8 @@ final class HeliarcController {
                 commit()
                 return
             }
+            reconcileModifiersIfActive()
+            guard sessionActive else { return }
 
             let hotThumbnails = thumbnails.cachedInMemory(for: candidates)
             let hotFavicons = favicons.cachedInMemory(for: candidates)
@@ -318,6 +394,7 @@ final class HeliarcController {
                 favicons: hotFavicons,
                 over: frontmostHeliumWindow()?.frame
             )
+            scheduleActivationWatchdogIfNeeded()
 
             let loadGeneration = snapshotGeneration
             thumbnails.loadMissing(candidates, excluding: Set(hotThumbnails.keys)) { [weak self] images in
@@ -346,6 +423,7 @@ final class HeliarcController {
         guard sessionActive else { return }
         if loading {
             commitPending = true
+            hotKeyService.cancelRepeat()
             return
         }
         commitPending = false
@@ -354,7 +432,7 @@ final class HeliarcController {
         let targetWindow = windowID
         let hintIndex = tabIndices[tab.id]
         thumbnailCaptureGeneration &+= 1
-        hideSession()
+        hideSession(restoreHeliumFocus: true)
         activityGeneration &+= 1
         activationInProgress = true
         bridge.activate(windowID: targetWindow, tabID: tab.id, hintIndex: hintIndex) { [weak self] result in
@@ -371,13 +449,16 @@ final class HeliarcController {
         }
     }
 
-    private func cancel() {
+    private func cancel(restoreHeliumFocus: Bool = true) {
         thumbnailCaptureGeneration &+= 1
-        hideSession()
+        hideSession(restoreHeliumFocus: restoreHeliumFocus)
         refreshActiveTab()
     }
 
-    private func hideSession() {
+    private func hideSession(restoreHeliumFocus: Bool) {
+        removeSessionMonitors()
+        let heliumToRestore = restoreHeliumFocus ? targetHeliumApp : nil
+        targetHeliumApp = nil
         sessionActive = false
         snapshotGeneration &+= 1
         loading = false
@@ -387,6 +468,10 @@ final class HeliarcController {
         tabIndices = [:]
         selectedIndex = 0
         panel?.hideAndClear()
+        hotKeyService.setSessionActive(false)
+        if let heliumToRestore, !heliumToRestore.isTerminated {
+            heliumToRestore.activate()
+        }
     }
 
     private func record(_ id: String) {
@@ -396,7 +481,6 @@ final class HeliarcController {
     private func refreshActiveTab() {
         guard !sessionActive, !activationInProgress,
               activityReadsAllowed,
-              AXIsProcessTrusted(),
               let app = NSWorkspace.shared.frontmostApplication,
               app.bundleIdentifier == HeliumBridge.bundleID else { return }
         if activityReadInFlight {
@@ -423,7 +507,6 @@ final class HeliarcController {
                    NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                    case .success(let activity) = result {
                     self.activityReadsAllowed = true
-                    self.permissions?.automationWaitingForAccessibility = false
                     self.permissions?.automationDenied = false
                     self.permissions?.automationReady = true
                     self.permissions?.automationMessage = Self.automationReadyMessage(tabCount: activity.tabIDs.count)
@@ -525,31 +608,5 @@ final class HeliarcController {
                 self.panel?.setThumbnail(entry, for: tab.id)
             }
         }
-    }
-
-    private func installEventTapIfAllowed() {
-        guard eventTap == nil, AXIsProcessTrusted() else { return }
-        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
-            | CGEventMask(1 << CGEventType.flagsChanged.rawValue)
-            | CGEventMask(1 << CGEventType.tapDisabledByTimeout.rawValue)
-            | CGEventMask(1 << CGEventType.tapDisabledByUserInput.rawValue)
-        let callback: CGEventTapCallBack = { _, type, event, userInfo in
-            guard let userInfo else { return Unmanaged.passUnretained(event) }
-            let controller = Unmanaged<HeliarcController>.fromOpaque(userInfo).takeUnretainedValue()
-            return controller.handle(type: type, event: event) ? nil : Unmanaged.passUnretained(event)
-        }
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: mask,
-            callback: callback,
-            userInfo: Unmanaged.passUnretained(self).toOpaque()
-        ) else { return }
-        eventTap = tap
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-        logger.info("Global shortcut event tap installed")
     }
 }
