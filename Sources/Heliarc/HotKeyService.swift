@@ -10,6 +10,8 @@ final class HotKeyService {
     private enum HotKeyID: UInt32 {
         case forward = 1
         case backward = 2
+        case probeForward = 3
+        case probeBackward = 4
     }
 
     /// Four-character signature: 'HLRC'.
@@ -67,6 +69,9 @@ final class HotKeyService {
         observeWorkspaceActivation()
         heliumFrontmost = workspace.frontmostApplication?.bundleIdentifier == HeliumBridge.bundleID
         syncRegistration()
+        if forwardRef == nil && backwardRef == nil, let shortcut {
+            probeShortcut(shortcut)
+        }
     }
 
     func stop() {
@@ -88,6 +93,9 @@ final class HotKeyService {
         cancelRepeat()
         unregisterHotKeys()
         syncRegistration()
+        if forwardRef == nil && backwardRef == nil, let shortcut {
+            probeShortcut(shortcut)
+        }
     }
 
     func setSessionActive(_ active: Bool) {
@@ -139,7 +147,8 @@ final class HotKeyService {
                 )
                 guard paramStatus == noErr,
                       hotKeyID.signature == HotKeyService.signature,
-                      let id = HotKeyID(rawValue: hotKeyID.id) else {
+                      let id = HotKeyID(rawValue: hotKeyID.id),
+                      id == .forward || id == .backward else {
                     return OSStatus(eventNotHandledErr)
                 }
                 let service = Unmanaged<HotKeyService>.fromOpaque(userData).takeUnretainedValue()
@@ -221,39 +230,109 @@ final class HotKeyService {
         let baseModifiers = Self.carbonBaseModifiers(from: shortcut.modifiers)
         guard baseModifiers != 0 else { return }
 
-        var forward: EventHotKeyRef?
-        let forwardStatus = RegisterEventHotKey(
-            keyCode,
-            baseModifiers,
-            EventHotKeyID(signature: Self.signature, id: HotKeyID.forward.rawValue),
-            GetEventDispatcherTarget(),
-            0,
-            &forward
+        let forwardClaimed = !probeExclusiveAvailability(
+            keyCode: keyCode,
+            modifiers: baseModifiers,
+            probeID: .probeForward
         )
-        if forwardStatus == noErr, let forward {
-            forwardRef = forward
-        } else {
-            logger.error("Failed to register forward hotkey \(shortcut.displayString, privacy: .public) (status \(forwardStatus, privacy: .public))")
+        if !forwardClaimed {
+            var forward: EventHotKeyRef?
+            let forwardStatus = RegisterEventHotKey(
+                keyCode,
+                baseModifiers,
+                EventHotKeyID(signature: Self.signature, id: HotKeyID.forward.rawValue),
+                GetEventDispatcherTarget(),
+                0,
+                &forward
+            )
+            if forwardStatus == noErr, let forward {
+                forwardRef = forward
+            } else {
+                logger.error("Failed to register forward hotkey \(shortcut.displayString, privacy: .public) (status \(forwardStatus, privacy: .public))")
+            }
         }
 
-        var backward: EventHotKeyRef?
-        let backwardStatus = RegisterEventHotKey(
-            keyCode,
-            baseModifiers | UInt32(shiftKey),
-            EventHotKeyID(signature: Self.signature, id: HotKeyID.backward.rawValue),
-            GetEventDispatcherTarget(),
-            0,
-            &backward
+        let backwardClaimed = !probeExclusiveAvailability(
+            keyCode: keyCode,
+            modifiers: baseModifiers | UInt32(shiftKey),
+            probeID: .probeBackward
         )
-        if backwardStatus == noErr, let backward {
-            backwardRef = backward
-        } else {
-            logger.error("Failed to register reverse hotkey ⇧\(shortcut.displayString, privacy: .public) (status \(backwardStatus, privacy: .public))")
+        if !backwardClaimed {
+            var backward: EventHotKeyRef?
+            let backwardStatus = RegisterEventHotKey(
+                keyCode,
+                baseModifiers | UInt32(shiftKey),
+                EventHotKeyID(signature: Self.signature, id: HotKeyID.backward.rawValue),
+                GetEventDispatcherTarget(),
+                0,
+                &backward
+            )
+            if backwardStatus == noErr, let backward {
+                backwardRef = backward
+            } else {
+                logger.error("Failed to register reverse hotkey ⇧\(shortcut.displayString, privacy: .public) (status \(backwardStatus, privacy: .public))")
+            }
         }
 
-        if forwardRef == nil {
+        updateRegistrationError(
+            for: shortcut,
+            forwardAvailable: forwardRef != nil,
+            backwardAvailable: backwardRef != nil
+        )
+    }
+
+    /// Probes shortcut availability without keeping a hotkey registered, so Setup shows
+    /// conflict feedback immediately even while Helium is not frontmost.
+    private func probeShortcut(_ shortcut: ShortcutConfiguration) {
+        guard let keyCode = UInt32(exactly: shortcut.keyCode) else { return }
+        let baseModifiers = Self.carbonBaseModifiers(from: shortcut.modifiers)
+        guard baseModifiers != 0 else { return }
+
+        let forwardAvailable = probeExclusiveAvailability(
+            keyCode: keyCode,
+            modifiers: baseModifiers,
+            probeID: .probeForward
+        )
+        let backwardAvailable = probeExclusiveAvailability(
+            keyCode: keyCode,
+            modifiers: baseModifiers | UInt32(shiftKey),
+            probeID: .probeBackward
+        )
+        updateRegistrationError(
+            for: shortcut,
+            forwardAvailable: forwardAvailable,
+            backwardAvailable: backwardAvailable
+        )
+    }
+
+    private func probeExclusiveAvailability(
+        keyCode: UInt32,
+        modifiers: UInt32,
+        probeID: HotKeyID
+    ) -> Bool {
+        var probe: EventHotKeyRef?
+        let status = RegisterEventHotKey(
+            keyCode,
+            modifiers,
+            EventHotKeyID(signature: Self.signature, id: probeID.rawValue),
+            GetEventDispatcherTarget(),
+            OptionBits(kEventHotKeyExclusive),
+            &probe
+        )
+        if let probe {
+            UnregisterEventHotKey(probe)
+        }
+        return status == noErr
+    }
+
+    private func updateRegistrationError(
+        for shortcut: ShortcutConfiguration,
+        forwardAvailable: Bool,
+        backwardAvailable: Bool
+    ) {
+        if !forwardAvailable {
             registrationError = "\(shortcut.displayString) is already claimed by another app. Choose a different shortcut or unbind it there."
-        } else if backwardRef == nil {
+        } else if !backwardAvailable {
             registrationError = "⇧\(shortcut.displayString) is claimed by another app (forward switching still works)."
         } else {
             registrationError = nil
