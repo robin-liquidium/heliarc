@@ -8,6 +8,11 @@ import XCTest
 /// zero focus stealing, zero disk bloat).
 @MainActor
 final class AppKitUITests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        _ = NSApplication.shared
+    }
+
     private func isolatedDefaults() -> (UserDefaults, String) {
         let suite = "build.robin.heliarc.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
